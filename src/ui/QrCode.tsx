@@ -86,11 +86,25 @@ export function QrScanner({ onScan }: { onScan: (value: string) => void }) {
     const image = new Image()
     image.onload = () => {
       const canvas = document.createElement('canvas')
-      const scale = Math.min(1, 1200 / Math.max(image.naturalWidth, image.naturalHeight))
-      canvas.width = Math.round(image.naturalWidth * scale)
-      canvas.height = Math.round(image.naturalHeight * scale)
-      canvas.getContext('2d', { willReadFrequently: true })?.drawImage(image, 0, 0)
-      const result = readCanvas(canvas)
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      const longestSide = Math.max(image.naturalWidth, image.naturalHeight)
+      let result: string | null = null
+      let lastSize = ''
+      // Keep the original screenshot detail first. Shrinking a dense QR before
+      // decoding can merge its modules on iPhone Safari.
+      for (const maxSide of [2800, 1600, 1200]) {
+        if (!context || result) break
+        const scale = Math.min(1, maxSide / longestSide)
+        const width = Math.round(image.naturalWidth * scale)
+        const height = Math.round(image.naturalHeight * scale)
+        const size = `${width}x${height}`
+        if (size === lastSize) continue
+        lastSize = size
+        canvas.width = width
+        canvas.height = height
+        context.drawImage(image, 0, 0, width, height)
+        result = readCanvas(canvas)
+      }
       URL.revokeObjectURL(url)
       if (result) onScan(result)
       else setError('圖片中找不到 QR，請重新拍攝。')
