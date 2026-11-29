@@ -2,12 +2,16 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import jsQR from 'jsqr'
 import QRCode from 'qrcode'
 
+export function qrImageData(value: string): Promise<string> {
+  return QRCode.toDataURL(value, { width: 512, margin: 2, errorCorrectionLevel: 'M' })
+}
+
 export function QrCodeImage({ value, label }: { value: string; label: string }) {
   const [url, setUrl] = useState('')
   useEffect(() => {
     let active = true
     setUrl('')
-    void QRCode.toDataURL(value, { width: 252, margin: 2, errorCorrectionLevel: 'M' })
+    void qrImageData(value)
       .then((next) => { if (active) setUrl(next) })
       .catch(() => { if (active) setUrl('') })
     return () => { active = false }
