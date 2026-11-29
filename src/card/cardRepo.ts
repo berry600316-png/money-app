@@ -28,6 +28,7 @@ import { txDate } from './reconcileCommon'
 import { LINE_CHAT_BASELINE_SETTING, validLineChatBaseline, type LineChatBaseline } from './lineChatBaseline'
 import { LINE_CHAT_MERCHANT_ALIASES_SETTING, readLineChatMerchantAliases, saveLineChatMerchantAlias } from './lineChatPreferences'
 import { roundLineChatMinute } from './lineChatPreferences'
+import { trustedReopenPublicKey, verifyReopenResponse, type ReopenRequest, type ReopenResponse } from './reopenAuthorization'
 
 export const NOTIFICATION_SOURCE = 'notification'
 export const STATEMENT_SOURCE = 'statement'
@@ -476,10 +477,19 @@ export async function completeStatementReview(statementId: string, d: MoneyDB = 
   })
 }
 
-export async function reopenStatementReview(statementId: string, d: MoneyDB = db): Promise<void> {
-  await d.transaction('rw', d.cardStatements, async () => {
+export async function reopenStatementReview(statementId: string, authorization: { request: ReopenRequest; response: ReopenResponse },
+  d: MoneyDB = db): Promise<void> {
+  const publicKey = trustedReopenPublicKey()
+  if (!publicKey) throw new MoneyError('開發者授權尚未啟用')
+  if (authorization.request.statementId !== statementId
+    || !(await verifyReopenResponse(authorization.response, authorization.request, publicKey))) throw new MoneyError('授權無效或已過期，請重新掃描')
+  await d.transaction('rw', d.cardStatements, d.settings, async () => {
     const current = await d.cardStatements.get(statementId)
     if (!current) throw new MoneyError('找不到這份帳單')
+    if (!current.reviewCompleted) throw new MoneyError('這期帳單尚未完成核對')
+    const usedKey = `reopenAuthorizationUsed:${authorization.response.nonce}`
+    if (await d.settings.get(usedKey)) throw new MoneyError('這張授權 QR 已使用')
+    await d.settings.put({ key: usedKey, value: authorization.response.expiresAt })
     const { reviewCompleted: _previous, ...rest } = current
     await d.cardStatements.put({ ...rest, updatedAt: new Date().toISOString() })
   })

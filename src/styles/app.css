@@ -383,6 +383,19 @@ button.srow:disabled:active { background: transparent; }
 .version-button { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-height: 44px; padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: var(--ink-2); font: inherit; cursor: pointer; }
 .version-button:active { background: var(--fill); }
 .version-button svg { width: 12px; height: 12px; }
+.version-button { touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+.developer-page { z-index: 22; }
+.unlock-panel { padding: 20px; margin-top: 20px; display: grid; gap: 14px; line-height: 1.55; }
+.unlock-panel h2 { font-size: 1.125rem; margin: 0; }
+.unlock-panel p { margin: 0; color: var(--ink-2); }
+.unlock-panel textarea { width: 100%; min-height: 92px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; font-size: 0.875rem; }
+.unlock-qr { display: block; width: min(252px, 100%); margin: 4px auto; border-radius: 12px; }
+.unlock-scanner { display: grid; gap: 10px; }
+.unlock-scanner video { display: none; width: 100%; max-height: 42vh; border-radius: 16px; background: #14213a; }
+.unlock-scanner video.active { display: block; }
+.unlock-image-input { display: block; text-align: center; padding: 13px; border-radius: 16px; color: var(--brand); background: var(--card); box-shadow: 0 0 0 1px var(--line) inset; cursor: pointer; }
+.unlock-image-input input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.unlock-panel .btn-primary { width: 100%; }
 .release-notes-body { padding: 14px 4px calc(var(--sab) + 22px); overflow-y: auto; }
 .release-notes-version { margin: 0; text-align: center; color: var(--ink); font-size: 1.375rem; font-weight: 600; }
 .release-notes-compare { margin: 4px 0 22px; text-align: center; color: var(--ink-2); font-size: 0.8125rem; }
@@ -706,6 +719,7 @@ button.srow:disabled:active { background: transparent; }
 .reopen-btn svg { width: 18px; height: 18px; }
 .reopen-btn.locked { background: var(--brand-soft); color: var(--brand); }
 .reopen-btn.locked:active { background: var(--brand-soft); }
+.reopen-auth-sheet .unlock-panel { overflow-y: auto; padding: 16px 20px calc(var(--sab) + 24px); margin: 0; }
 .tx-ok { display: inline-block; width: 14px; height: 14px; margin-left: 4px; color: var(--brand); vertical-align: -1px; }
 .tx-ok svg { width: 14px; height: 14px; stroke-width: 2.4; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSalaryItems, useTxCount } from '../db/hooks'
 import { usePwaState } from '../pwa/pwa'
 import { Icon } from '../ui/Icon'
@@ -6,6 +6,7 @@ import { useRefData } from '../ui/refData'
 import { BackupSection } from './BackupSection'
 import { AppLockSection } from './lock/AppLockSection'
 import { ReleaseNotesSheet } from './ReleaseNotesSheet'
+import { DeveloperAuthorizePage } from './DeveloperAuthorizePage'
 
 export function SettingsPage({
   open,
@@ -29,19 +30,38 @@ export function SettingsPage({
   const count = useTxCount()
   const salaryItems = useSalaryItems()
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
+  const [developerOpen, setDeveloperOpen] = useState(false)
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const held = useRef(false)
   const activeCats = ref.categories.filter((c) => c.isActive).length
   const activePays = ref.payments.filter((p) => p.isActive).length
 
   useEffect(() => {
     if (!open || covered) setReleaseNotesOpen(false)
+    if (!open) setDeveloperOpen(false)
   }, [open, covered])
+
+  const stopHold = () => {
+    if (holdTimer.current !== null) clearTimeout(holdTimer.current)
+    holdTimer.current = null
+  }
+  useEffect(() => () => { if (holdTimer.current !== null) clearTimeout(holdTimer.current) }, [])
+  const startHold = () => {
+    stopHold()
+    held.current = false
+    holdTimer.current = setTimeout(() => {
+      held.current = true
+      setReleaseNotesOpen(false)
+      setDeveloperOpen(true)
+    }, 650)
+  }
 
   const persisted =
     pwa.persisted === true ? { text: '已啟用', warn: false } : pwa.persisted === false ? { text: '未啟用', warn: true } : { text: '無法確認', warn: true }
   const offline = !pwa.supported ? { text: '未啟用', warn: true } : pwa.offlineReady ? { text: '已就緒', warn: false } : { text: '準備中', warn: true }
 
-  return (
-    <section className={'page' + (open ? ' open' : '') + (covered ? ' covered' : '')} aria-label="設定" aria-hidden={!open} inert={!open || covered}>
+  return <>
+    <section className={'page' + (open ? ' open' : '') + (covered || developerOpen ? ' covered' : '')} aria-label="設定" aria-hidden={!open || developerOpen} inert={!open || covered || developerOpen}>
       <div className="page-head">
         <button type="button" className="back" onClick={onBack}>
           <Icon name="left" />
@@ -107,14 +127,18 @@ export function SettingsPage({
       <AppLockSection />
 
       <p className="colophon">
-        <button type="button" className="version-button" onClick={() => setReleaseNotesOpen(true)} aria-haspopup="dialog" aria-label={`查看 Cai Jie ${__APP_VERSION__} 更新內容`}>
+        <button type="button" className="version-button" onPointerDown={startHold} onPointerUp={stopHold}
+          onPointerLeave={stopHold} onPointerCancel={stopHold} onContextMenu={(event) => event.preventDefault()}
+          onClick={() => { if (held.current) { held.current = false; return }; setReleaseNotesOpen(true) }}
+          aria-haspopup="dialog" aria-label={`查看 Cai Jie ${__APP_VERSION__} 更新內容`}>
           Cai Jie {__APP_VERSION__}
           <Icon name="chev" />
         </button>
         <br />
         {count !== undefined && `共 ${count.toLocaleString('en-US')} 筆紀錄`}
       </p>
-      <ReleaseNotesSheet open={open && !covered && releaseNotesOpen} onClose={() => setReleaseNotesOpen(false)} />
+      <ReleaseNotesSheet open={open && !covered && !developerOpen && releaseNotesOpen} onClose={() => setReleaseNotesOpen(false)} />
     </section>
-  )
+    <DeveloperAuthorizePage open={open && !covered && developerOpen} onBack={() => setDeveloperOpen(false)} />
+  </>
 }

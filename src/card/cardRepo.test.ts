@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { authorizeReopen, createReopenRequest, generateDeveloperKey } from './reopenAuthorization'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildBackup, parseBackup } from '../backup/format'
 import { readAllData, restoreBackup, restoreRange, undoRestore } from '../backup/store'
 import { MoneyDB } from '../db/db'
@@ -44,7 +45,7 @@ beforeEach(async () => {
   await d.open()
   cardId = (await addPaymentMethod({ name: '台新 Richart', type: 'credit_card', bank: '台新', cardLast4: '1234' }, d)).id
 })
-afterEach(() => d.close())
+afterEach(() => { vi.unstubAllEnvs(); d.close() })
 
 async function plan(bodies: string[], ids?: string[]) {
   return planImport({
@@ -158,8 +159,15 @@ describe('reconciliation decisions (Phase 3)', () => {
     const backup = parseBackup(JSON.stringify(buildBackup(await readAllData(d), now)))
     expect(backup.cardStatements[0].reviewCompleted?.statementDone).toBe(1)
     expect(await saveAutoPairs(st.id, [{ entryId: entry.id, transactionId: book.id }], d, now)).toBe(0)
-    await reopenStatementReview(st.id, d)
+    const developer = await generateDeveloperKey()
+    const request = createReopenRequest(st.id, st.statementMonth, '台新 Richart')
+    const response = await authorizeReopen(developer.privateKey, request)
+    vi.stubEnv('VITE_REOPEN_PUBLIC_KEY', developer.publicKey)
+    await reopenStatementReview(st.id, { request, response }, d)
     expect((await d.cardStatements.get(st.id))?.reviewCompleted).toBeUndefined()
+    await completeStatementReview(st.id, d, now)
+    await expect(reopenStatementReview(st.id, { request, response }, d)).rejects.toThrow('已使用')
+    expect((await d.cardStatements.get(st.id))?.reviewCompleted).toBeDefined()
   })
 
   it('completes October with a deferred purchase and pairs it when November posts it', async () => {

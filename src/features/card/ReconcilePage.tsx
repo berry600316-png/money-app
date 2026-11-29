@@ -18,7 +18,12 @@ import { useRefData } from '../../ui/refData'
 import { useToast } from '../../ui/Toast'
 import { ReconItemSheet } from './ReconItemSheet'
 import { KIND_LABELS } from './StatementImportPage'
-import { advanceReopenGate, cancelReopenGate, initialReopenGate } from './reopenGate'
+import {
+  createReopenRequest, decodeReopenResponse, encodeReopenRequest, trustedReopenPublicKey, verifyReopenResponse,
+  type ReopenRequest, type ReopenResponse,
+} from '../../card/reopenAuthorization'
+import { QrCodeImage, QrScanner } from '../../ui/QrCode'
+import { BottomSheet } from '../../ui/BottomSheet'
 
 const md = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8))}` : '—')
 
@@ -33,33 +38,43 @@ const STATE_TEXT: Partial<Record<Item['kind'], string>> = {
   pending_next: '等待下期帳單',
 }
 
-function CompletedReviewCard({ statement, completed, onReopen }: {
+function CompletedReviewCard({ statement, paymentName, completed, onReopen }: {
   statement: CardStatement
+  paymentName: string
   completed: NonNullable<CardStatement['reviewCompleted']>
   onReopen: () => void
 }) {
   const toast = useToast()
-  const [gate, setGate] = useState(initialReopenGate)
+  const [request, setRequest] = useState<ReopenRequest | null>(null)
+  const [response, setResponse] = useState<ReopenResponse | null>(null)
+  const [scanError, setScanError] = useState('')
   const [busy, setBusy] = useState(false)
-
-  useEffect(() => {
-    if (gate.phase !== 'unlocked' || gate.lastActivityAt === null) return
-    const remaining = Math.max(0, 10_000 - (Date.now() - gate.lastActivityAt))
-    const timer = window.setTimeout(() => setGate(initialReopenGate), remaining)
-    return () => window.clearTimeout(timer)
-  }, [gate])
-
-  const closeConfirmation = () => setGate((current) => cancelReopenGate(current, Date.now()))
+  const closeAuthorization = () => { setRequest(null); setResponse(null); setScanError('') }
+  const openAuthorization = () => {
+    if (!trustedReopenPublicKey()) { toast('開發者授權尚未啟用', { kind: 'error' }); return }
+    setRequest(createReopenRequest(statement.id, statement.statementMonth, paymentName))
+    setScanError('')
+  }
+  const scanned = async (value: string) => {
+    if (!request) return
+    try {
+      const decoded = decodeReopenResponse(value)
+      if (!(await verifyReopenResponse(decoded, request, trustedReopenPublicKey()))) throw new Error('授權不符或已過期，請重新產生')
+      setResponse(decoded)
+      setScanError('')
+    } catch (error) { setScanError(error instanceof Error ? error.message : '無法辨識授權 QR') }
+  }
   const reopen = async () => {
-    if (busy) return
+    if (busy || !request || !response) return
     setBusy(true)
     try {
-      await reopenStatementReview(statement.id)
+      await reopenStatementReview(statement.id, { request, response })
+      closeAuthorization()
       onReopen()
     } catch (error) {
       toast(error instanceof MoneyError ? error.message : '無法重新開啟', { kind: 'error' })
       setBusy(false)
-      closeConfirmation()
+      closeAuthorization()
     }
   }
 
@@ -69,14 +84,22 @@ function CompletedReviewCard({ statement, completed, onReopen }: {
       <p>記帳已核對 {completed.bookDone}／{completed.bookTotal} 筆</p>
       <p>帳單已處理 {completed.statementDone}／{completed.statementTotal} 筆</p>
       <p className="set-foot">完成於 {new Date(completed.at).toLocaleString('zh-TW')}。重新開啟後，才會依目前記帳重新計算。</p>
-      <button type="button" className={'btn-primary reopen-btn' + (gate.phase === 'locked' ? ' locked' : '')}
-        aria-label={gate.phase === 'locked' ? '重新開啟核對，已鎖定' : '重新開啟核對，已解鎖'}
-        onClick={() => setGate((current) => advanceReopenGate(current, Date.now()))}>
-        <Icon name={gate.phase === 'locked' ? 'lock' : 'lockOpen'} />重新開啟核對
+      <button type="button" className="btn-primary reopen-btn locked" aria-label="重新開啟核對，需開發者授權" onClick={openAuthorization}>
+        <Icon name="lock" />重新開啟核對
       </button>
     </div>
     <Overlay>
-      <ActionSheet open={gate.phase === 'confirming'} onClose={closeConfirmation}
+      <BottomSheet open={!!request && !response} onClose={closeAuthorization} labelledBy="reopen-auth-title" className="reopen-auth-sheet"
+        head={<div className="sheet-bar"><span /><h2 id="reopen-auth-title">開發者授權</h2><button type="button" className="txt-btn strong" onClick={closeAuthorization}>關閉</button></div>}>
+        {request && <div className="unlock-panel">
+          <p>請用開發者手機掃描這張請求 QR，再掃描開發者手機產生的授權 QR。</p>
+          <p>{paymentName} · {monthKeyLabel(statement.statementMonth)} · 帳單識別 {statement.id.slice(0, 8)}</p>
+          <QrCodeImage value={encodeReopenRequest(request)} label="這份帳單的解鎖請求 QR" />
+          <QrScanner onScan={(value) => void scanned(value)} />
+          {scanError && <p className="range-note" role="alert">{scanError}</p>}
+        </div>}
+      </BottomSheet>
+      <ActionSheet open={!!response} onClose={closeAuthorization}
         title="重新開啟這期核對？"
         message="重新開啟後會依目前記帳重新計算核對進度；原本的記帳不會刪除。"
         actions={[{ label: '確認重新開啟', onClick: reopen, disabled: busy }]}
@@ -183,7 +206,7 @@ export function ReconcilePage({
     && next.accountId === st.accountId && next.statementMonth > st.statementMonth)
   if (st.reviewCompleted) return <>
     {head}
-    <CompletedReviewCard key={st.id} statement={st} completed={st.reviewCompleted} onReopen={() => setReviewConfirmed(false)} />
+    <CompletedReviewCard key={st.id} statement={st} paymentName={ref.payment(st.paymentMethodId).name} completed={st.reviewCompleted} onReopen={() => setReviewConfirmed(false)} />
     {!hasLaterStatement && result && result.items.some((item) => item.kind === 'pending_next') && <>
       <div className="grp-title"><b>等待下期帳單</b><span>重新開啟核對後可取消等待</span></div>
       <div className="card">{result.items.filter((item) => item.kind === 'pending_next').map((item) =>
