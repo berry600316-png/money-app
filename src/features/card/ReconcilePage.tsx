@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { completeStatementReview, deleteStatement, reopenStatementReview, saveAutoPairs } from '../../card/cardRepo'
+import { completeStatementReview, deleteStatement, reopenStatementReview, reserveReopenGrant, saveAutoPairs } from '../../card/cardRepo'
 import { reconcileLedger } from '../../card/ledgerReconcile'
 import { txDate, type Item } from '../../card/reconcile'
 import { sortReconItems } from '../../card/reconSort'
@@ -19,10 +19,9 @@ import { useToast } from '../../ui/Toast'
 import { ReconItemSheet } from './ReconItemSheet'
 import { KIND_LABELS } from './StatementImportPage'
 import {
-  createReopenRequest, decodeReopenResponse, encodeReopenRequest, trustedReopenPublicKey, verifyReopenResponse,
-  type ReopenRequest, type ReopenResponse,
+  decodeReopenGrant, trustedReopenPublicKey, type ReopenGrant,
 } from '../../card/reopenAuthorization'
-import { QrCodeImage, QrScanner } from '../../ui/QrCode'
+import { QrScanner } from '../../ui/QrCode'
 import { BottomSheet } from '../../ui/BottomSheet'
 
 const md = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8))}` : '—')
@@ -45,30 +44,30 @@ function CompletedReviewCard({ statement, paymentName, completed, onReopen }: {
   onReopen: () => void
 }) {
   const toast = useToast()
-  const [request, setRequest] = useState<ReopenRequest | null>(null)
-  const [response, setResponse] = useState<ReopenResponse | null>(null)
+  const [authorizationOpen, setAuthorizationOpen] = useState(false)
+  const [grant, setGrant] = useState<ReopenGrant | null>(null)
   const [scanError, setScanError] = useState('')
   const [busy, setBusy] = useState(false)
-  const closeAuthorization = () => { setRequest(null); setResponse(null); setScanError('') }
+  const closeAuthorization = () => { setAuthorizationOpen(false); setGrant(null); setScanError('') }
   const openAuthorization = () => {
     if (!trustedReopenPublicKey()) { toast('開發者授權尚未啟用', { kind: 'error' }); return }
-    setRequest(createReopenRequest(statement.id, statement.statementMonth, paymentName))
+    setAuthorizationOpen(true)
     setScanError('')
   }
   const scanned = async (value: string) => {
-    if (!request) return
+    if (!authorizationOpen) return
     try {
-      const decoded = decodeReopenResponse(value)
-      if (!(await verifyReopenResponse(decoded, request, trustedReopenPublicKey()))) throw new Error('授權不符或已過期，請重新產生')
-      setResponse(decoded)
+      const decoded = decodeReopenGrant(value)
+      await reserveReopenGrant(statement.id, decoded)
+      setGrant(decoded)
       setScanError('')
     } catch (error) { setScanError(error instanceof Error ? error.message : '無法辨識授權 QR') }
   }
   const reopen = async () => {
-    if (busy || !request || !response) return
+    if (busy || !grant) return
     setBusy(true)
     try {
-      await reopenStatementReview(statement.id, { request, response })
+      await reopenStatementReview(statement.id, grant)
       closeAuthorization()
       onReopen()
     } catch (error) {
@@ -89,19 +88,18 @@ function CompletedReviewCard({ statement, paymentName, completed, onReopen }: {
       </button>
     </div>
     <Overlay>
-      <BottomSheet open={!!request && !response} onClose={closeAuthorization} labelledBy="reopen-auth-title" className="reopen-auth-sheet"
+      <BottomSheet open={authorizationOpen && !grant} onClose={closeAuthorization} labelledBy="reopen-auth-title" className="reopen-auth-sheet"
         head={<div className="sheet-bar"><span /><h2 id="reopen-auth-title">開發者授權</h2><button type="button" className="txt-btn strong" onClick={closeAuthorization}>關閉</button></div>}>
-        {request && <div className="unlock-panel">
-          <p>請用開發者手機掃描這張請求 QR，再掃描開發者手機產生的授權 QR。</p>
+        {authorizationOpen && <div className="unlock-panel">
+          <p>請掃描開發者手機顯示的授權 QR。</p>
           <p>{paymentName} · {monthKeyLabel(statement.statementMonth)} · 帳單識別 {statement.id.slice(0, 8)}</p>
-          <QrCodeImage value={encodeReopenRequest(request)} label="這份帳單的解鎖請求 QR" />
           <QrScanner onScan={(value) => void scanned(value)} />
           {scanError && <p className="range-note" role="alert">{scanError}</p>}
         </div>}
       </BottomSheet>
-      <ActionSheet open={!!response} onClose={closeAuthorization}
+      <ActionSheet open={!!grant} onClose={closeAuthorization}
         title="重新開啟這期核對？"
-        message="重新開啟後會依目前記帳重新計算核對進度；原本的記帳不會刪除。"
+        message={`${paymentName} · ${monthKeyLabel(statement.statementMonth)}。重新開啟後會依目前記帳重新計算核對進度；原本的記帳不會刪除。`}
         actions={[{ label: '確認重新開啟', onClick: reopen, disabled: busy }]}
       />
     </Overlay>

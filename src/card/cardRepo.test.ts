@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
-import { authorizeReopen, createReopenRequest, generateDeveloperKey } from './reopenAuthorization'
+import { createReopenGrant, generateDeveloperKey } from './reopenAuthorization'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildBackup, parseBackup } from '../backup/format'
 import { readAllData, restoreBackup, restoreRange, undoRestore } from '../backup/store'
@@ -17,6 +17,7 @@ import {
   matchManually,
   confirmBookOnly,
   completeStatementReview,
+  reserveReopenGrant,
   reopenStatementReview,
   updateStatementEntry,
   updateEntryExplanationReason,
@@ -160,13 +161,14 @@ describe('reconciliation decisions (Phase 3)', () => {
     expect(backup.cardStatements[0].reviewCompleted?.statementDone).toBe(1)
     expect(await saveAutoPairs(st.id, [{ entryId: entry.id, transactionId: book.id }], d, now)).toBe(0)
     const developer = await generateDeveloperKey()
-    const request = createReopenRequest(st.id, st.statementMonth, '台新 Richart')
-    const response = await authorizeReopen(developer.privateKey, request)
+    const grant = await createReopenGrant(developer.privateKey)
     vi.stubEnv('VITE_REOPEN_PUBLIC_KEY', developer.publicKey)
-    await reopenStatementReview(st.id, { request, response }, d)
+    await reserveReopenGrant(st.id, grant, d)
+    await expect(reserveReopenGrant(st.id, grant, d)).rejects.toThrow('已使用')
+    await reopenStatementReview(st.id, grant, d)
     expect((await d.cardStatements.get(st.id))?.reviewCompleted).toBeUndefined()
     await completeStatementReview(st.id, d, now)
-    await expect(reopenStatementReview(st.id, { request, response }, d)).rejects.toThrow('已使用')
+    await expect(reopenStatementReview(st.id, grant, d)).rejects.toThrow('已使用')
     expect((await d.cardStatements.get(st.id))?.reviewCompleted).toBeDefined()
   })
 

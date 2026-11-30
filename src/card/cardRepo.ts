@@ -28,7 +28,7 @@ import { txDate } from './reconcileCommon'
 import { LINE_CHAT_BASELINE_SETTING, validLineChatBaseline, type LineChatBaseline } from './lineChatBaseline'
 import { LINE_CHAT_MERCHANT_ALIASES_SETTING, readLineChatMerchantAliases, saveLineChatMerchantAlias } from './lineChatPreferences'
 import { roundLineChatMinute } from './lineChatPreferences'
-import { trustedReopenPublicKey, verifyReopenResponse, type ReopenRequest, type ReopenResponse } from './reopenAuthorization'
+import { reopenGrantIsCurrent, trustedReopenPublicKey, verifyReopenGrant, type ReopenGrant } from './reopenAuthorization'
 
 export const NOTIFICATION_SOURCE = 'notification'
 export const STATEMENT_SOURCE = 'statement'
@@ -477,20 +477,40 @@ export async function completeStatementReview(statementId: string, d: MoneyDB = 
   })
 }
 
-export async function reopenStatementReview(statementId: string, authorization: { request: ReopenRequest; response: ReopenResponse },
+const reopenGrantKey = (nonce: string) => `reopenAuthorizationUsed:${nonce}`
+
+/** Scanning reserves this grant for the open statement, so cancel and app close also consume it. */
+export async function reserveReopenGrant(statementId: string, grant: ReopenGrant, d: MoneyDB = db): Promise<void> {
+  if (!(await verifyReopenGrant(grant, trustedReopenPublicKey()))) throw new MoneyError('授權無效或已過期，請重新掃描')
+  await d.transaction('rw', d.cardStatements, d.settings, async () => {
+    const current = await d.cardStatements.get(statementId)
+    if (!current?.reviewCompleted) throw new MoneyError('這期帳單尚未完成核對')
+    const usedKey = reopenGrantKey(grant.nonce)
+    if (await d.settings.get(usedKey)) throw new MoneyError('這張授權 QR 已使用')
+    if (!reopenGrantIsCurrent(grant)) throw new MoneyError('授權無效或已過期，請重新掃描')
+    await d.settings.put({ key: usedKey, value: { statementId, state: 'reserved' } })
+  })
+}
+
+export async function reopenStatementReview(statementId: string, grant: ReopenGrant,
   d: MoneyDB = db): Promise<void> {
   const publicKey = trustedReopenPublicKey()
   if (!publicKey) throw new MoneyError('開發者授權尚未啟用')
-  if (authorization.request.statementId !== statementId
-    || !(await verifyReopenResponse(authorization.response, authorization.request, publicKey))) throw new MoneyError('授權無效或已過期，請重新掃描')
+  if (!(await verifyReopenGrant(grant, publicKey))) throw new MoneyError('授權無效或已過期，請重新掃描')
   await d.transaction('rw', d.cardStatements, d.settings, async () => {
     const current = await d.cardStatements.get(statementId)
     if (!current) throw new MoneyError('找不到這份帳單')
     if (!current.reviewCompleted) throw new MoneyError('這期帳單尚未完成核對')
-    const usedKey = `reopenAuthorizationUsed:${authorization.response.nonce}`
-    if (await d.settings.get(usedKey)) throw new MoneyError('這張授權 QR 已使用')
-    await d.settings.put({ key: usedKey, value: authorization.response.expiresAt })
+    const usedKey = reopenGrantKey(grant.nonce)
+    const reservation = (await d.settings.get(usedKey))?.value
+    if (!reservation || typeof reservation !== 'object' || !('state' in reservation)
+      || reservation.state !== 'reserved' || !('statementId' in reservation) || reservation.statementId !== statementId) {
+      throw new MoneyError('這張授權 QR 已使用')
+    }
+    if (!reopenGrantIsCurrent(grant)) throw new MoneyError('授權無效或已過期，請重新掃描')
+    await d.settings.put({ key: usedKey, value: { statementId, state: 'used' } })
     const { reviewCompleted: _previous, ...rest } = current
+    if (!reopenGrantIsCurrent(grant)) throw new MoneyError('授權無效或已過期，請重新掃描')
     await d.cardStatements.put({ ...rest, updatedAt: new Date().toISOString() })
   })
 }
