@@ -48,8 +48,8 @@ describe('debit reconciliation decisions', () => {
       first = (await saveStatement({ ...base, paymentMethodId: bank.id, fileHash: 'shared-file:bank', entries: [out] }, {}, d, now)).id
       second = (await saveStatement({ ...base, paymentMethodId: other.id, fileHash: 'shared-file:other', entries: [{ ...out, amount: -100, kind: 'deposit' }] }, {}, d, now)).id
     })
-    const tx = await addTransaction({ type: 'transfer', amount: 100, paymentMethodId: bank.id, toAccountId: other.id,
-      date: '2026-10-05', note: '' }, d, now)
+    const tx = await addTransaction({ type: 'transfer', amount: 100, merchant: '', categoryId: '',
+      paymentMethodId: bank.id, toAccountId: other.id, date: '2026-10-05', note: '' }, d, now)
     const firstEntry = (await d.statementEntries.where('statementId').equals(first).first())!
     const secondEntry = (await d.statementEntries.where('statementId').equals(second).first())!
     await matchManually(first, firstEntry.id, tx.id, '', d, now)
