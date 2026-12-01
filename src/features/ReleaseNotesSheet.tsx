@@ -3,16 +3,20 @@ import { Overlay } from '../ui/overlay'
 
 // Keep this copy about what people can do. Update it together with the app version before each release.
 const release = {
-  version: '1.9.12',
-  previousVersion: '1.9.11',
+  version: '1.9.13',
+  previousVersion: '1.9.12',
   changes: [
     {
-      title: '台新綜合對帳單也能核對',
-      detail: '從原本的「匯入帳單」選擇台新綜合對帳單，可逐筆核對刷卡、轉帳、提款、入帳與手續費。若一份帳單含多個帳戶，會分開顯示。',
+      title: '切換帳單更方便',
+      detail: '核對頁上方可以直接切換不同帳單，不用再滑到頁面底部找。',
     },
     {
-      title: '兩份帳單各自確認',
-      detail: '金融卡消費帳單與綜合對帳單可分開匯入、分開完成核對。同一筆記帳可在兩份帳單各對一次，花費仍只計算一次。',
+      title: '綜合對帳單更容易自動對上',
+      detail: '同金額的記帳有好幾筆時，會優先找帳單月份中日期最接近的那筆；仍有疑問才請你手動確認。',
+    },
+    {
+      title: '帳單期間自動帶入',
+      detail: '匯入台新綜合對帳單時，會讀取帳單上的資料期間。需要修改時，點開匯入畫面的「資料期間」即可調整。',
     },
   ],
 } as const
