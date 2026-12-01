@@ -313,7 +313,9 @@ export function ReconItemSheet({
         body = (
           <>
             {hero}
-            <p className="sheet-msg">有 {it.candidates.length} 筆記帳都可能是這筆，請選正確的那一筆。</p>
+            <p className="sheet-msg">{it.candidates.length === 1
+              ? '找到一筆可能的記帳，請確認是否對應這條帳單明細。'
+              : `有 ${it.candidates.length} 筆記帳都可能是這筆，請選正確的那一筆。`}</p>
             <div className="cand">{it.candidates.filter((t) => !pairedTx.has(t.id)).map((t) => txRow(t, () => void pairWith(it.entry, t)))}</div>
             <button type="button" className="btn-quiet" onClick={() => record(it.entry)}>
               都不是，補記一筆新的

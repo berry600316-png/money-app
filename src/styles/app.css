@@ -713,6 +713,9 @@ button.srow:disabled:active { background: transparent; }
 .rrow .ok { flex: none; width: 18px; height: 18px; color: var(--brand); }
 .rrow.compact { min-height: 48px; padding: 8px 16px; }
 .rrow.compact .row-title { font-size: 0.9375rem; }
+.recon-statement-switch { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 10px 0 18px; padding: 10px 12px; border-radius: 16px; background: var(--card); }
+.recon-statement-switch span { flex: none; color: var(--ink-2); font-size: 0.8125rem; }
+.recon-statement-switch select { flex: 1; min-width: 0; width: 100%; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 0.875rem; }
 .done-all { display: flex; align-items: center; gap: 10px; margin-top: 18px; padding: 14px 16px; border-radius: 16px; background: var(--brand-soft); color: var(--brand); font-size: 0.9375rem; font-weight: 500; }
 .done-all svg { width: 20px; height: 20px; }
 .reopen-btn { display: flex; align-items: center; justify-content: center; gap: 8px; touch-action: manipulation; }

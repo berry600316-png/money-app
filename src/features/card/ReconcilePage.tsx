@@ -158,7 +158,7 @@ export function ReconcilePage({
     saveAutoPairs(st.id, result.autoPairs).catch(() => toast('自動核對結果沒有存到', { kind: 'error' }))
   }, [st, result, toast])
 
-  const head = (
+  const head = <>
     <div className="page-head">
       <button type="button" className="back" onClick={onBack}>
         <Icon name="left" />
@@ -169,7 +169,15 @@ export function ReconcilePage({
         匯入帳單
       </button>
     </div>
-  )
+    {st && statements && statements.length > 1 && <label className="recon-statement-switch">
+      <span>選擇帳單</span>
+      <select aria-label="選擇核對帳單" value={st.id} onChange={(e) => { setChosen(e.target.value); setReviewConfirmed(false); setSelected(null) }}>
+        {statements.map((statement) => <option key={statement.id} value={statement.id}>
+          {monthKeyLabel(statement.statementMonth)} · {statement.statementType === 'bank_account' ? '綜合帳單' : statement.statementType === 'debit_card' ? '金融卡帳單' : '信用卡帳單'} · {ref.payment(statement.paymentMethodId).name}
+        </option>)}
+      </select>
+    </label>}
+  </>
 
   if (statements === undefined) return head
   if (!st) {
@@ -213,12 +221,6 @@ export function ReconcilePage({
           <span className="row-amt num">{fmt(item.tx.amount)}</span>
         </div>)}</div>
     </>}
-    {statements.length > 1 && <div className="card" style={{ marginTop: 20 }}>
-      {statements.filter((x) => x.id !== st.id).map((x) => <button type="button" className="rrow compact" key={x.id} onClick={() => { setChosen(x.id); setReviewConfirmed(false) }}>
-        <span className="row-main"><span className="row-title">{monthKeyLabel(x.statementMonth)} · {x.statementType === 'bank_account' ? '綜合帳單' : x.statementType === 'debit_card' ? '金融卡帳單' : '信用卡帳單'}</span><span className="state">{ref.payment(x.paymentMethodId).name}</span></span>
-        <Icon name="chev" className="chev" />
-      </button>)}
-    </div>}
   </>
 
   const progress = result.progress
@@ -245,6 +247,7 @@ export function ReconcilePage({
   const row = (it: Item, i: number, compact = false) => {
     const l = label(it)
     const done = it.kind === 'matched' || it.kind === 'explained_entry' || it.kind === 'explained_tx'
+    const status = it.kind === 'ambiguous' && it.candidates.length === 1 ? '需手動配對' : STATE_TEXT[it.kind]
     return (
       <button type="button" className={'rrow' + (compact ? ' compact' : '')} key={it.kind + i} onClick={() => setSelected(it)}>
         <span className="row-main">
@@ -255,7 +258,7 @@ export function ReconcilePage({
           </span>
           <span className={'state' + (done || it.kind === 'pending_next' ? '' : ' attn')}>
             {l.date}
-            {!done && STATE_TEXT[it.kind] ? ` · ${STATE_TEXT[it.kind]}` : ''}
+            {!done && status ? ` · ${status}` : ''}
             {it.kind === 'amount_diff' && ` 差 ${fmt(Math.abs(it.diff))}`}
             {it.kind === 'explained_entry' ? ' · 不需記帳' : ''}
           </span>
@@ -350,27 +353,6 @@ export function ReconcilePage({
           <span className="s-val">{st.parseStatus === 'confirmed' ? '已確認' : '待確認'}</span>
         </div>
       </div>
-
-      {statements.length > 1 && (
-        <>
-          <div className="grp-title" style={{ marginTop: 22 }}>
-            <b>其他帳單</b>
-          </div>
-          <div className="card">
-            {statements
-              .filter((x) => x.id !== st.id)
-              .map((x) => (
-                <button type="button" className="rrow compact" key={x.id} onClick={() => { setChosen(x.id); setReviewConfirmed(false) }}>
-                  <span className="row-main">
-                    <span className="row-title">{monthKeyLabel(x.statementMonth)} · {x.statementType === 'bank_account' ? '綜合帳單' : x.statementType === 'debit_card' ? '金融卡帳單' : '信用卡帳單'}</span>
-                    <span className="state">{ref.payment(x.paymentMethodId).name}</span>
-                  </span>
-                  <Icon name="chev" className="chev" />
-                </button>
-              ))}
-          </div>
-        </>
-      )}
 
       <button type="button" className="btn-danger-quiet" style={{ marginTop: 18 }} onClick={() => setConfirmDelete(true)}>
         刪除這份帳單

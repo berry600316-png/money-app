@@ -100,15 +100,28 @@ export function reconcileLedger(input: ReconcileInput & { paymentMethods: readon
       }
       return closeDate(entry, tx, carried) && autoCandidateForEntry(entry, tx, byId)
     })
-    return { entry, options: st.statementType === 'bank_account' ? options : preferredCandidates(entry, options) }
+    if (st.statementType === 'bank_account') {
+      const dated = options.filter((tx) => txDate(tx).slice(0, 7) === st.statementMonth)
+      const date = entryDate(entry)
+      let preferred: Transaction[] = []
+      let contenders: Transaction[] = []
+      if (date && dated.length) {
+        const closest = Math.min(...dated.map((tx) => Math.abs(dayDiff(date, txDate(tx)))))
+        contenders = dated.filter((tx) => Math.abs(dayDiff(date, txDate(tx))) === closest)
+        if (contenders.length === 1) preferred = contenders
+      }
+      return { entry, options, preferred, contenders }
+    }
+    const preferred = preferredCandidates(entry, options)
+    return { entry, options: preferred, preferred, contenders: preferred }
   })
   const claimed = new Map<string, number>()
-  for (const choice of choices) for (const option of choice.options)
+  for (const choice of choices) for (const option of choice.contenders)
     claimed.set(option.id, (claimed.get(option.id) ?? 0) + 1)
   const autoPairs: ReconcileResult['autoPairs'] = []
   const taken = new Set<string>()
-  for (const { entry, options } of choices) if (options.length === 1 && claimed.get(options[0].id) === 1) {
-    const tx = options[0]
+  for (const { entry, preferred } of choices) if (preferred.length === 1 && claimed.get(preferred[0].id) === 1) {
+    const tx = preferred[0]
     autoPairs.push({ entryId: entry.id, transactionId: tx.id })
     taken.add(tx.id)
     items.push({ kind: 'matched', entry, tx, recon: null, auto: true })
