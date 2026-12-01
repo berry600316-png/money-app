@@ -2,6 +2,8 @@ import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MoneyDB } from '../db/db'
+import { buildBackup, parseBackup } from '../backup/format'
+import { readAllData } from '../backup/store'
 import { addPaymentMethod, addTransaction, updateTransaction } from '../db/repo'
 import { explain, matchManually, recordFromEntry, recordTransferFromEntry, saveAutoPairs, saveStatement } from './cardRepo'
 import { reconcile } from './reconcile'
@@ -34,6 +36,51 @@ async function setup() {
 }
 
 describe('debit reconciliation decisions', () => {
+  it('saves two accounts from one PDF atomically and lets an internal transfer match both account pages', async () => {
+    const { bank, other } = await setup()
+    const base = { statementType: 'bank_account' as const, bank: '台新', statementMonth: '2026-10',
+      periodStart: '2026-10-01', periodEnd: '2026-10-31', dueDate: null, fileName: 'all-accounts.pdf',
+      adapter: 'taishin-account-v1', confirmed: false }
+    const out = { txDate: '2026-10-05', postDate: null, merchant: '轉出', amount: 100, kind: 'transfer_out' as const,
+      currency: 'TWD', foreign: null, reference: null, raw: '' }
+    let first = '', second = ''
+    await d.transaction('rw', [d.cardStatements, d.statementEntries, d.reconciliations, d.importBatches, d.paymentMethods], async () => {
+      first = (await saveStatement({ ...base, paymentMethodId: bank.id, fileHash: 'shared-file:bank', entries: [out] }, {}, d, now)).id
+      second = (await saveStatement({ ...base, paymentMethodId: other.id, fileHash: 'shared-file:other', entries: [{ ...out, amount: -100, kind: 'deposit' }] }, {}, d, now)).id
+    })
+    const tx = await addTransaction({ type: 'transfer', amount: 100, paymentMethodId: bank.id, toAccountId: other.id,
+      date: '2026-10-05', note: '' }, d, now)
+    const firstEntry = (await d.statementEntries.where('statementId').equals(first).first())!
+    const secondEntry = (await d.statementEntries.where('statementId').equals(second).first())!
+    await matchManually(first, firstEntry.id, tx.id, '', d, now)
+    await matchManually(second, secondEntry.id, tx.id, '', d, now)
+    expect((await d.reconciliations.where('transactionId').equals(tx.id).toArray()).filter((r) => r.status === 'matched')).toHaveLength(2)
+  })
+
+  it('keeps the debit-card and bank-account PDFs independent in the same month', async () => {
+    const { bank, card, st: debit, entries } = await setup()
+    const input = { paymentMethodId: bank.id, statementType: 'bank_account' as const,
+      bank: '台新', statementMonth: '2026-10', periodStart: '2026-10-01', periodEnd: '2026-10-31', dueDate: null,
+      fileHash: 'account-pdf', fileName: 'comprehensive.pdf', adapter: 'taishin-account-v1', confirmed: false,
+      entries: [{ txDate: '2026-10-12', postDate: null, merchant: '刷卡消費 連加', amount: 200,
+        kind: 'purchase' as const, currency: 'TWD', foreign: null, reference: null, raw: '帳戶流水' }],
+    }
+    const account = await saveStatement(input, {}, d, now)
+    expect((await d.cardStatements.toArray()).map((s) => s.statementType).sort()).toEqual(['bank_account', 'debit_card'])
+    expect(parseBackup(JSON.stringify(buildBackup(await readAllData(d), now))).cardStatements.map((s) => s.statementType).sort())
+      .toEqual(['bank_account', 'debit_card'])
+    const tx = await addTransaction({ type: 'expense', amount: 200, merchant: '購物', categoryId: 'food',
+      paymentMethodId: card.id, sourceAccountId: bank.id, date: '2026-10-01', note: '' }, d, now)
+    await matchManually(debit.id, entries[0].id, tx.id, '', d, now)
+    const accountEntry = (await d.statementEntries.where('statementId').equals(account.id).first())!
+    await matchManually(account.id, accountEntry.id, tx.id, '', d, now)
+    expect((await d.reconciliations.where('transactionId').equals(tx.id).toArray()).filter((r) => r.status === 'matched')).toHaveLength(2)
+    await saveStatement({ ...input, fileHash: 'account-pdf-v2' }, { replaceId: account.id }, d, now)
+    expect(await d.cardStatements.get(debit.id)).toBeDefined()
+    expect((await d.cardStatements.toArray()).filter((s) => s.statementType === 'bank_account')).toHaveLength(1)
+    expect((await d.reconciliations.where('transactionId').equals(tx.id).toArray()).map((r) => r.statementId)).toEqual([debit.id])
+  })
+
   it('upgrades an existing database without old reconciliation marks or deleted book transactions', async () => {
     const name = `debit-migrate-${sequence++}`
     const old = new Dexie(name)

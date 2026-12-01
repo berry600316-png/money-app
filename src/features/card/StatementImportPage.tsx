@@ -50,9 +50,11 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
   const [parsed, setParsed] = useState<ParsedStatement | null>(null)
   const [entries, setEntries] = useState<DraftEntry[]>([])
   const [meta, setMeta] = useState({ paymentMethodId: '', accountId: '', bank: '', statementMonth: currentMonthKey(), periodStart: '', periodEnd: '', dueDate: '' })
+  const [accountLinks, setAccountLinks] = useState<Record<string, string>>({})
   const [editing, setEditing] = useState<{ index: number | null; entry: DraftEntry } | null>(null)
-  const [replace, setReplace] = useState<CardStatement | null>(null)
+  const [replace, setReplace] = useState<CardStatement[] | null>(null)
   const [showRaw, setShowRaw] = useState(false)
+  const [unreadConfirmed, setUnreadConfirmed] = useState(false)
   const cards = ref.payments.filter((p) => (p.type === 'credit_card' || p.type === 'debit_card') && p.isActive)
   const banks = ref.payments.filter((p) => p.type === 'bank' && p.isActive)
 
@@ -68,10 +70,13 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
           return
         }
         const p = parseStatement(text.lines)
+        const accountKeys = [...new Set(p.entries.map((e) => e.accountKey).filter((id): id is string => !!id))]
+        setAccountLinks(Object.fromEntries(accountKeys.map((id) => [id, banks.find((b) => b.cardLast4 === id.replace(/\D/g, '').slice(-4))?.id ?? (banks.length === 1 ? banks[0].id : '')])))
         const compatible = cards.filter((c) => c.type === (p.statementType ?? 'credit_card'))
         const card = compatible.find((c) => p.cardLast4 && c.cardLast4 === p.cardLast4) ?? compatible[0]
         const end = p.periodEnd ?? p.closingDate ?? ''
         setParsed(p)
+        setUnreadConfirmed(false)
         setEntries(p.entries)
         setFile({ name, hash })
         setMeta({
@@ -107,12 +112,6 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
       const data = await f.arrayBuffer()
       const { sha256 } = await import('../../card/pdf/extract')
       const hash = await sha256(data)
-      const existingFile = await db.cardStatements.where('fileHash').equals(hash).first()
-      if (existingFile && existingFile.parseStatus === 'confirmed') {
-        toast('這份帳單已經匯入過', { kind: 'error' })
-        setBusy(false)
-        return
-      }
       await read(data, f.name, hash)
     } catch {
       toast('無法讀取這個檔案', { kind: 'error' })
@@ -120,9 +119,16 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
     }
   }
 
-  const save = async (replaceId?: string) => {
+  const save = async (replaceIds?: Record<string, string>) => {
     if (!file || busy) return
-    if (!meta.paymentMethodId) {
+    const isBankStatement = parsed?.statementType === 'bank_account'
+    const accountKeys = [...new Set(entries.map((e) => e.accountKey).filter((id): id is string => !!id))]
+    if (isBankStatement && (!accountKeys.length || accountKeys.some((id) => !accountLinks[id])
+      || new Set(accountKeys.map((id) => accountLinks[id])).size !== accountKeys.length)) {
+      toast('請為每個帳號選擇不同的銀行帳戶', { kind: 'error' })
+      return
+    }
+    if (!isBankStatement && !meta.paymentMethodId) {
       toast('請選擇卡片', { kind: 'error' })
       return
     }
@@ -132,13 +138,34 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
     }
     setBusy(true)
     try {
-      if (!replaceId) {
-        const same = await findSameStatement(meta.paymentMethodId, meta.statementMonth)
-        if (same) {
+      if (!replaceIds) {
+        const same = isBankStatement
+          ? (await Promise.all(accountKeys.map((id) => findSameStatement(accountLinks[id], meta.statementMonth)))).filter((st): st is CardStatement => !!st)
+          : [await findSameStatement(meta.paymentMethodId, meta.statementMonth)].filter((st): st is CardStatement => !!st)
+        if (same.length) {
           setReplace(same)
           setBusy(false)
           return
         }
+      }
+      if (isBankStatement) {
+        let firstId = ''
+        await db.transaction('rw', [db.cardStatements, db.statementEntries, db.reconciliations, db.importBatches, db.paymentMethods], async () => {
+          for (const accountKey of accountKeys) {
+            const bankId = accountLinks[accountKey]
+            const st = await saveStatement({
+              paymentMethodId: bankId, statementType: 'bank_account', cardLast4: null, bank: meta.bank,
+              statementMonth: meta.statementMonth, periodStart: meta.periodStart || null, periodEnd: meta.periodEnd || null,
+              dueDate: null, fileHash: `${file.hash}:${accountKey}`, fileName: file.name,
+              adapter: parsed?.adapter ?? 'taishin-account-v1', confirmed: false,
+              entries: entries.filter((e) => e.accountKey === accountKey),
+            }, { replaceId: replaceIds?.[bankId] }, db)
+            firstId ||= st.id
+          }
+        })
+        toast(`已匯入 ${entries.length} 筆、${accountKeys.length} 個帳戶的明細`)
+        onSaved(firstId)
+        return
       }
       const st = await saveStatement(
         {
@@ -157,7 +184,7 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
           confirmed: false,
           entries,
         },
-        { replaceId },
+        { replaceId: replaceIds?.[meta.paymentMethodId] },
       )
       toast(`已匯入 ${entries.length} 筆帳單明細`)
       onSaved(st.id)
@@ -169,6 +196,7 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
 
   const setM = (k: keyof typeof meta) => (e: { target: { value: string } }) => setMeta((m) => ({ ...m, [k]: e.target.value }))
   const isDebitStatement = parsed?.statementType === 'debit_card'
+  const isBankStatement = parsed?.statementType === 'bank_account'
   const total = entries.filter((e) => e.kind !== 'payment' && (!isDebitStatement || e.evidence !== 'account')).reduce((s, e) => s + e.amount, 0)
 
   return (
@@ -193,7 +221,7 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
             {busy ? '讀取中…' : '選擇 PDF 帳單'}
             <small>有密碼的 PDF 會請你輸入密碼</small>
           </button>
-          {cards.length === 0 && <p className="err-line">還沒有信用卡或金融卡：請先到「設定 › 付款方式」新增。</p>}
+          {cards.length === 0 && banks.length === 0 && <p className="err-line">還沒有卡片或銀行帳戶：請先到「設定 › 付款方式」新增。</p>}
         </>
       )}
 
@@ -227,7 +255,7 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
         <>
           <p className="lead">請對照 PDF 確認以下內容；可以修改、刪除或補登明細。確認完整前不會自動打勾。</p>
           <div className="meta-grid">
-            <label className="full">
+            {!isBankStatement && <label className="full">
               {isDebitStatement ? '金融卡' : '信用卡'}
               <select value={meta.paymentMethodId} onChange={setM('paymentMethodId')}>
                 <option value="">請選擇</option>
@@ -238,7 +266,14 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
                   </option>
                 ))}
               </select>
-            </label>
+            </label>}
+            {isBankStatement && [...new Set(entries.map((e) => e.accountKey).filter((id): id is string => !!id))].map((id) => <label className="full" key={id}>
+              帳號 {id} 對應的銀行帳戶
+              <select value={accountLinks[id] ?? ''} onChange={(event) => setAccountLinks((old) => ({ ...old, [id]: event.target.value }))}>
+                <option value="">請選擇</option>
+                {banks.map((bank) => <option key={bank.id} value={bank.id}>{bank.name}</option>)}
+              </select>
+            </label>)}
             {isDebitStatement && <label className="full">
               銀行帳戶
               <select value={meta.accountId} onChange={setM('accountId')}>
@@ -250,10 +285,10 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
               帳單月份
               <input type="month" value={meta.statementMonth} onChange={setM('statementMonth')} />
             </label>
-            <label>
+            {!isBankStatement && <label>
               繳款截止日
               <input type="date" value={meta.dueDate} onChange={setM('dueDate')} />
-            </label>
+            </label>}
             <label>
               週期開始{!parsed.periodStart && meta.periodStart ? '（推算）' : ''}
               <input type="date" value={meta.periodStart} onChange={setM('periodStart')} />
@@ -278,13 +313,14 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
                 <Icon name="chev" />
               </button>
               {showRaw && <div className="raw-lines">{parsed.unreadLines.join('\n')}</div>}
+              {isBankStatement && <label className="check-row"><input type="checkbox" checked={unreadConfirmed} onChange={(event) => setUnreadConfirmed(event.target.checked)} /><span>我已逐行檢查並補登無法辨識的帳戶流水</span></label>}
             </>
           )}
 
           <div className="grp-title">
-            <b>{isDebitStatement ? '金流明細' : '帳單明細'} {entries.length} 筆</b>
+            <b>{isDebitStatement || isBankStatement ? '金流明細' : '帳單明細'} {entries.length} 筆</b>
             <span>
-              {isDebitStatement ? '金融卡淨消費' : '不含繳款合計'} <span className="num">{fmt(total)}</span>
+              {isBankStatement ? '流水淨額' : isDebitStatement ? '金融卡淨消費' : '不含繳款合計'} <span className="num">{fmt(total)}</span>
             </span>
           </div>
           {isDebitStatement && <p className="set-foot">同筆刷卡若同時出現在消費與帳戶流水，會合併顯示。另有 {parsed.pendingCount ?? 0} 筆已消費未扣款，尚不列入本期核對。</p>}
@@ -296,9 +332,10 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
                     {e.merchant}
                     {e.kind !== 'purchase' && <span className="kind-tag">{KIND_LABELS[e.kind]}</span>}
                     {isDebitStatement && <span className="kind-tag">{e.evidence === 'both' ? '消費＋帳戶' : e.evidence === 'account' ? '帳戶流水' : '金融卡消費'}</span>}
+                    {isBankStatement && <span className="kind-tag">帳號末四碼 {e.accountLast4 ?? '待選'}</span>}
                   </span>
                   <span className="row-sub">
-                    消費 {e.txDate ?? '—'}
+                    {isBankStatement ? '帳戶日期' : '消費'} {e.txDate ?? '—'}
                     {e.postDate ? ` · 入帳 ${e.postDate}` : ''}
                     {e.foreign ? ` · ${e.foreign}` : ''}
                   </span>
@@ -309,7 +346,7 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
             <button
               type="button"
               className="srow add"
-              onClick={() => setEditing({ index: null, entry: { txDate: meta.periodEnd || null, postDate: null, merchant: '', amount: 0, currency: 'TWD', foreign: null, reference: null, kind: 'purchase', ...(isDebitStatement ? { evidence: 'account' as const } : {}), raw: '（手動補登）' } })}
+              onClick={() => setEditing({ index: null, entry: { txDate: meta.periodEnd || null, postDate: null, merchant: '', amount: 0, currency: 'TWD', foreign: null, reference: null, kind: 'purchase', ...(isDebitStatement ? { evidence: 'account' as const } : {}), ...(isBankStatement ? { accountKey: Object.keys(accountLinks)[0], accountLast4: Object.keys(accountLinks)[0]?.replace(/\D/g, '').slice(-4) } : {}), raw: '（手動補登）' } })}
             >
               <span className="s-main">補登一筆明細</span>
               <Icon name="plus" className="chev" />
@@ -319,7 +356,7 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
           <p className="set-foot">匯入後會先比對記帳；完成整期核對前，再確認帳單明細正確完整。</p>
 
           <div className="foot-bar">
-            <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || !entries.length || !meta.paymentMethodId}>
+            <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || !entries.length || (!isBankStatement && !meta.paymentMethodId) || (isBankStatement && parsed.unreadLines.length > 0 && !unreadConfirmed)}>
               {busy ? '儲存中…' : '匯入並開始核對'}
             </button>
             <button type="button" className="btn-quiet" onClick={() => setStage({ kind: 'pick' })} disabled={busy}>
@@ -332,6 +369,7 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
       <Overlay>
         <EntryEditor
           target={editing}
+          accountKeys={isBankStatement ? Object.keys(accountLinks) : []}
           onClose={() => setEditing(null)}
           onSave={(entry) => {
             setEntries((es) => (editing?.index === null || editing?.index === undefined ? [...es, entry] : es.map((x, i) => (i === editing.index ? entry : x))))
@@ -345,16 +383,16 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
         <ActionSheet
           open={replace !== null}
           onClose={() => setReplace(null)}
-          title="這張卡這個月已經有帳單"
-          message="要用這份 PDF 取代舊帳單嗎？舊帳單的明細與核對紀錄會一起移除，記帳資料不受影響。"
+          title={isBankStatement ? '這個月已有綜合對帳單' : '這張卡這個月已經有帳單'}
+          message="要用這份 PDF 取代相同來源的舊帳單嗎？只會移除這些舊帳單的明細與核對紀錄，其他帳單和記帳資料不受影響。"
           actions={[
             {
               label: '取代舊帳單',
               danger: true,
               onClick: () => {
-                const id = replace!.id
+                const ids = Object.fromEntries(replace!.map((st) => [st.paymentMethodId, st.id]))
                 setReplace(null)
-                void save(id)
+                void save(ids)
               },
             },
           ]}
@@ -367,11 +405,13 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
 /** Edit / add / delete one parsed entry before saving. */
 function EntryEditor({
   target,
+  accountKeys,
   onClose,
   onSave,
   onDelete,
 }: {
   target: { index: number | null; entry: DraftEntry } | null
+  accountKeys: string[]
   onClose: () => void
   onSave: (e: DraftEntry) => void
   onDelete: () => void
@@ -424,6 +464,11 @@ function EntryEditor({
           }}
         >
           <div className="meta-grid" style={{ marginTop: 0 }}>
+            {accountKeys.length > 0 && <label className="full">銀行帳號末四碼
+              <select value={e.accountKey ?? ''} onChange={(event) => set({ accountKey: event.target.value, accountLast4: event.target.value.replace(/\D/g, '').slice(-4) })}>
+                {accountKeys.map((key) => <option key={key} value={key}>{key}</option>)}
+              </select>
+            </label>}
             <label>
               消費日
               <input type="date" value={e.txDate ?? ''} onChange={(x) => set({ txDate: x.target.value || null })} />

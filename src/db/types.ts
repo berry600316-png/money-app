@@ -229,8 +229,8 @@ export interface CardStatement {
   id: string
   paymentMethodId: string
   /** Older rows are credit-card statements until re-imported. */
-  statementType?: 'credit_card' | 'debit_card'
-  /** Debit-card PDFs also contain the linked bank-account ledger. */
+  statementType?: 'credit_card' | 'debit_card' | 'bank_account'
+  /** Debit-card PDFs also contain the linked bank-account ledger. A bank-account statement uses paymentMethodId directly. */
   accountId?: string
   pendingCount?: number
   bank: string

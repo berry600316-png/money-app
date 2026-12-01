@@ -3,12 +3,16 @@ import { Overlay } from '../ui/overlay'
 
 // Keep this copy about what people can do. Update it together with the app version before each release.
 const release = {
-  version: '1.9.11',
-  previousVersion: '1.9.10',
+  version: '1.9.12',
+  previousVersion: '1.9.11',
   changes: [
     {
-      title: '跨月帳單可接續核對',
-      detail: '記帳尚未出現在本期帳單時，可選「等待下期帳單」。下期匯入後，符合條件的交易會自動對上；仍找不到的再請你處理。',
+      title: '台新綜合對帳單也能核對',
+      detail: '從原本的「匯入帳單」選擇台新綜合對帳單，可逐筆核對刷卡、轉帳、提款、入帳與手續費。若一份帳單含多個帳戶，會分開顯示。',
+    },
+    {
+      title: '兩份帳單各自確認',
+      detail: '金融卡消費帳單與綜合對帳單可分開匯入、分開完成核對。同一筆記帳可在兩份帳單各對一次，花費仍只計算一次。',
     },
   ],
 } as const

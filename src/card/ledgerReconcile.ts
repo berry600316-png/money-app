@@ -1,6 +1,6 @@
 /** A book-led review of one imported statement. This does not change any transaction. */
 import type { CardStatement, PaymentMethod, Reconciliation, StatementEntry, Transaction } from '../db/types'
-import { chargedTo } from '../lib/accounts'
+import { chargedTo, effectsOf } from '../lib/accounts'
 import { dayDiff, merchantSimilarity, normalizeMerchant, SIMILAR_MERCHANT } from './text'
 import { debitRelevant } from './debitReconcile'
 import { autoCandidateForEntry, entryDate, inEntryMonth } from './reconCandidates'
@@ -10,7 +10,9 @@ import type { Item, ReconcileInput, ReconcileResult } from './reconcile'
 export interface LedgerProgress { bookDone: number; bookTotal: number; statementDone: number; statementTotal: number }
 export type LedgerResult = ReconcileResult & { progress: LedgerProgress }
 
-const related = (tx: Transaction, st: CardStatement) => st.statementType === 'debit_card'
+const related = (tx: Transaction, st: CardStatement, byId: (id: string) => PaymentMethod | undefined) => st.statementType === 'bank_account'
+  ? effectsOf(tx, byId).some((effect) => effect.accountId === st.paymentMethodId)
+  : st.statementType === 'debit_card'
   ? debitRelevant(tx, st.paymentMethodId, st.accountId ?? '')
   : (tx.type === 'expense' && chargedTo(tx) === st.paymentMethodId)
     || (tx.type === 'income' && tx.paymentMethodId === st.paymentMethodId)
@@ -38,6 +40,19 @@ const preferredCandidates = (entry: StatementEntry, options: Transaction[]): Tra
 const matchedOrExplained = (r: Reconciliation, tx: Transaction | undefined) =>
   (r.status === 'matched' || r.status === 'explained') && !pairStillValid(r, tx)
 
+const sameReviewGroup = (a: CardStatement, b: CardStatement) =>
+  a.statementType === 'bank_account' && b.statementType === 'bank_account'
+    ? a.paymentMethodId === b.paymentMethodId
+    : a.statementType !== 'bank_account' && b.statementType !== 'bank_account'
+
+const bankMonthRange = (date: string, month: string) => {
+  const year = Number(month.slice(0, 4)), number = Number(month.slice(5, 7))
+  const start = new Date(year, number - 2, 1)
+  const end = new Date(year, number + 1, 0)
+  const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return date >= ymd(start) && date <= ymd(end)
+}
+
 export function reconcileLedger(input: ReconcileInput & { paymentMethods: readonly PaymentMethod[]; statements: readonly CardStatement[] }): LedgerResult {
   const { statement: st, transactions, entries, recons } = input
   const mine = recons.filter((r) => r.statementId === st.id)
@@ -49,7 +64,12 @@ export function reconcileLedger(input: ReconcileInput & { paymentMethods: readon
     .map((r) => r.transactionId!))
   const deferredHere = new Set(mine.filter((r) => r.status === 'deferred' && r.transactionId).map((r) => r.transactionId!))
   const txById = new Map(transactions.map((t) => [t.id, t]))
-  const reserved = new Set(recons.filter((r) => r.status === 'matched' && r.transactionId).map((r) => r.transactionId!))
+  const statementById = new Map(input.statements.map((s) => [s.id, s]))
+  const ownGroup = (r: Reconciliation) => {
+    const other = statementById.get(r.statementId)
+    return other ? sameReviewGroup(other, st) : st.statementType !== 'bank_account'
+  }
+  const reserved = new Set(recons.filter((r) => ownGroup(r) && r.status === 'matched' && r.transactionId).map((r) => r.transactionId!))
   const items: Item[] = []
   const pending: StatementEntry[] = []
   for (const entry of [...entries].sort((a, b) => a.order - b.order)) {
@@ -70,9 +90,18 @@ export function reconcileLedger(input: ReconcileInput & { paymentMethods: readon
   const available = transactions.filter((tx) => !reserved.has(tx.id))
   const methods = new Map(input.paymentMethods.map((method) => [method.id, method]))
   const byId = (id: string) => methods.get(id)
-  const choices = pending.map((entry) => ({ entry, options: preferredCandidates(entry, available.filter((tx) =>
-    tx.amount === Math.abs(entry.amount) && closeDate(entry, tx, carried) && autoCandidateForEntry(entry, tx, byId))),
-  }))
+  const choices = pending.map((entry) => {
+    const options = available.filter((tx) => {
+      if (tx.amount !== Math.abs(entry.amount)) return false
+      if (st.statementType === 'bank_account') {
+        const effect = effectsOf(tx, byId).find((e) => e.accountId === st.paymentMethodId)
+        return !!effect && Math.sign(effect.delta) === -Math.sign(entry.amount)
+          && bankMonthRange(txDate(tx), st.statementMonth)
+      }
+      return closeDate(entry, tx, carried) && autoCandidateForEntry(entry, tx, byId)
+    })
+    return { entry, options: st.statementType === 'bank_account' ? options : preferredCandidates(entry, options) }
+  })
   const claimed = new Map<string, number>()
   for (const choice of choices) for (const option of choice.options)
     claimed.set(option.id, (claimed.get(option.id) ?? 0) + 1)
@@ -96,16 +125,16 @@ export function reconcileLedger(input: ReconcileInput & { paymentMethods: readon
       && Math.abs(tx.amount - Math.abs(entry.amount)) <= Math.max(10, Math.abs(entry.amount) * 0.1))
     if (near.length === 1) items.push({ kind: 'amount_diff', entry, tx: near[0], diff: Math.abs(entry.amount) - near[0].amount })
     else if (near.length > 1) items.push({ kind: 'ambiguous', entry, candidates: near })
-    else if (entry.kind === 'purchase' || st.statementType === 'debit_card') items.push({ kind: 'bank_only', entry })
+    else if (entry.kind === 'purchase' || st.statementType === 'debit_card' || st.statementType === 'bank_account') items.push({ kind: 'bank_only', entry })
     else items.push({ kind: 'special', entry })
   }
 
-  const book = transactions.filter((tx) => related(tx, st) && txDate(tx).slice(0, 7) === st.statementMonth)
-  const reviewBooks = transactions.filter((tx) => related(tx, st) && (txDate(tx).slice(0, 7) === st.statementMonth || carried.has(tx.id) || deferredHere.has(tx.id)))
+  const book = transactions.filter((tx) => related(tx, st, byId) && txDate(tx).slice(0, 7) === st.statementMonth)
+  const reviewBooks = transactions.filter((tx) => related(tx, st, byId) && (txDate(tx).slice(0, 7) === st.statementMonth || carried.has(tx.id) || deferredHere.has(tx.id)))
   const activeBook = book.filter((tx) => !deferredHere.has(tx.id))
-  const bookDone = activeBook.filter((tx) => taken.has(tx.id) || recons.some((r) => r.transactionId === tx.id && matchedOrExplained(r, tx))).length
+  const bookDone = activeBook.filter((tx) => taken.has(tx.id) || recons.some((r) => ownGroup(r) && r.transactionId === tx.id && matchedOrExplained(r, tx))).length
   const bookRelevant = reviewBooks.filter((tx) => !reserved.has(tx.id) && !taken.has(tx.id)
-    && !recons.some((r) => r.statementId !== st.id && r.transactionId === tx.id && r.status === 'explained' && !pairStillValid(r, tx)))
+    && !recons.some((r) => ownGroup(r) && r.statementId !== st.id && r.transactionId === tx.id && r.status === 'explained' && !pairStillValid(r, tx)))
   const inDoubt = new Set<string>()
   for (const item of items) {
     if (item.kind === 'ambiguous') item.candidates.forEach((t) => inDoubt.add(t.id))

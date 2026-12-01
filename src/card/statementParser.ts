@@ -9,6 +9,7 @@
 import type { EntryKind } from '../db/types'
 import { STATEMENT_ADAPTERS, type StatementAdapter } from './statementAdapters'
 import { isTaishinDebit, parseTaishinDebit } from './taishinDebit'
+import { isTaishinAccount, parseTaishinAccount } from './taishinAccount'
 import { dayDiff, findDates, findLast4, parseAmount, toHalfWidth } from './text'
 
 export interface DraftEntry {
@@ -21,11 +22,13 @@ export interface DraftEntry {
   reference: string | null
   kind: EntryKind
   evidence?: 'card' | 'account' | 'both'
+  accountLast4?: string
+  accountKey?: string
   raw: string
 }
 
 export interface ParsedStatement {
-  statementType?: 'credit_card' | 'debit_card'
+  statementType?: 'credit_card' | 'debit_card' | 'bank_account'
   pendingCount?: number
   adapter: string
   bank: string | null
@@ -333,6 +336,17 @@ export function parseStatement(lines: readonly string[], adapters: readonly Stat
         evidence: e.evidence, raw: e.raw })),
       declaredNewCharges: null, totalsMatch: debit.cardTotalsMatch, pendingCount: debit.pendingCount,
       warnings: debit.warnings, unreadLines: debit.unreadLines,
+    }
+  }
+  if (isTaishinAccount(lines)) {
+    const account = parseTaishinAccount(lines)
+    return {
+      adapter: 'taishin-account-v1', statementType: 'bank_account', bank: '台新', cardLast4: null,
+      closingDate: account.periodEnd, dueDate: null, periodStart: account.periodStart, periodEnd: account.periodEnd,
+      entries: account.entries.map((e) => ({ txDate: e.txDate, postDate: null, merchant: e.merchant,
+        amount: e.amount, currency: 'TWD', foreign: null, reference: null, kind: e.kind,
+        accountLast4: e.accountLast4, accountKey: e.accountKey, raw: e.raw })),
+      declaredNewCharges: null, totalsMatch: null, warnings: account.warnings, unreadLines: account.unreadLines,
     }
   }
   const adapter = adapters.find((a) => a.detect(lines))

@@ -24,6 +24,7 @@ const entryDate = (e: StatementEntry) => e.txDate ?? e.postDate ?? ''
 export function ReconItemSheet({
   item,
   statement,
+  statements,
   entries,
   transactions,
   recons,
@@ -33,6 +34,7 @@ export function ReconItemSheet({
 }: {
   item: Item | null
   statement: CardStatement
+  statements: readonly CardStatement[]
   entries: readonly StatementEntry[]
   transactions: readonly Transaction[]
   recons: readonly Reconciliation[]
@@ -105,12 +107,17 @@ export function ReconItemSheet({
   }
 
   // Existing pairs reserve their records, including pairs awaiting renewed review.
-  const pairedTx = new Set(recons.filter((r) => r.status === 'matched' && r.transactionId).map((r) => r.transactionId!))
+  const pairedTx = new Set(recons.filter((r) => r.status === 'matched' && r.transactionId
+    && (() => { const other = statements.find((s) => s.id === r.statementId)
+      return other && (statement.statementType === 'bank_account' && other.statementType === 'bank_account'
+        ? statement.paymentMethodId === other.paymentMethodId
+        : statement.statementType !== 'bank_account' && other.statementType !== 'bank_account') })())
+    .map((r) => r.transactionId!))
   const pairedEntry = new Set(recons.filter((r) => r.status === 'matched' && r.entryId).map((r) => r.entryId!))
 
   const candidatesForEntry = (e: StatementEntry) =>
     searchReconTransactions(transactions, { entry: e, query: search,
-      adjacentMonths, paymentMethods: ref.payments, excludedIds: pairedTx })
+      adjacentMonths, paymentMethods: ref.payments, excludedIds: pairedTx, statement })
   const candidatesForTx = (t: Transaction) =>
     entries
       .filter((e) => !pairedEntry.has(e.id))
@@ -192,10 +199,10 @@ export function ReconItemSheet({
     const month = entryDate(entry)?.slice(0, 7)
     body = (
       <>
-        <p className="sheet-msg">{month ? `${month.replace('-', ' 年 ')} 月${adjacentMonths ? '及前後各一個月' : ''}的記帳，共 ${list.length} 筆` : '這筆帳單明細沒有日期，請先修正日期。'}</p>
+        <p className="sheet-msg">{month ? `${statement.statementType === 'bank_account' ? `${statement.statementMonth.replace('-', ' 年 ')} 月${adjacentMonths ? '及其他月份' : '及前後各一個月'}` : `${month.replace('-', ' 年 ')} 月${adjacentMonths ? '及前後各一個月' : ''}`}的記帳，共 ${list.length} 筆` : '這筆帳單明細沒有日期，請先修正日期。'}</p>
         <input type="search" value={search} placeholder="搜尋商家、金額或日期" aria-label="搜尋既有紀錄" onChange={(e) => { setSearch(e.target.value); setVisibleCount(40) }} />
         {month && <button type="button" className="btn-quiet" onClick={() => { setAdjacentMonths(!adjacentMonths); setVisibleCount(40) }}>
-          {adjacentMonths ? '只看交易月份' : '搜尋前後各一個月'}
+          {statement.statementType === 'bank_account' ? adjacentMonths ? '只看帳單月份前後一個月' : '搜尋其他月份' : adjacentMonths ? '只看交易月份' : '搜尋前後各一個月'}
         </button>}
         {list.length ? <div className="cand">{list.slice(0, visibleCount).map((t) => txRow(t, () => void pairWith(entry, t)))}</div> : <p className="sheet-msg">沒有找到符合條件的記帳。</p>}
         {list.length > visibleCount && <button type="button" className="btn-secondary" onClick={() => setVisibleCount(visibleCount + 40)}>顯示更多（還有 {list.length - visibleCount} 筆）</button>}

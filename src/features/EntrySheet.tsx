@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { pairStillValid } from '../card/reconcile'
+import { debitRelevant } from '../card/debitReconcile'
 import { db } from '../db/db'
 import { DEFAULT_CATEGORY_ID, DEFAULT_PAYMENT_METHOD_ID, SALARY_CATEGORY_ID } from '../db/defaults'
 import { useBalances, useSetting } from '../db/hooks'
@@ -20,8 +21,9 @@ import {
   type TxInput,
 } from '../db/repo'
 import type { CategoryType, PaymentMethod, TimeSource, Transaction, TxType } from '../db/types'
-import { defaultPay, describePay, isAsset, isCard, isMethod, payGroups, payKey, type PayOption } from '../lib/accounts'
+import { defaultPay, describePay, effectsOf, isAsset, isCard, isMethod, payGroups, payKey, type PayOption } from '../lib/accounts'
 import { dayLabel, fromYmd, timeLabel, toYmd } from '../lib/dates'
+import { addMonthKey } from '../lib/months'
 import { initialMealTimeState, transitionMealTime, type MealTimeState } from '../lib/mealTime'
 import { applyKey, fmt } from '../lib/money'
 import { requestPersistentStorage } from '../pwa/pwa'
@@ -130,12 +132,30 @@ export function EntrySheet({
   const ref = useRefData()
   const reconDetail = useLiveQuery(async () => {
     if (!editId) return null
-    const [tx, decisions] = await Promise.all([db.transactions.get(editId), db.reconciliations.where('transactionId').equals(editId).toArray()])
-    const recon = decisions.find((r) => r.status === 'matched' || r.status === 'explained')
-    if (!recon || pairStillValid(recon, tx)) return null
-    return recon.status === 'explained' ? { summary: '人工確認', evidence: recon.note }
-      : { summary: recon.method === 'auto' ? '帳單自動配對' : recon.method === 'created' ? '由帳單補記並配對' : '帳單人工配對', evidence: recon.note }
-  }, [editId])
+    const [tx, decisions, statements] = await Promise.all([db.transactions.get(editId), db.reconciliations.where('transactionId').equals(editId).toArray(), db.cardStatements.toArray()])
+    if (!tx) return null
+    const byId = new Map(ref.payments.map((method) => [method.id, method]))
+    const bookMonth = toYmd(new Date(tx.occurredAt)).slice(0, 7)
+    const details = statements.filter((statement) => {
+      const nearby = bookMonth >= addMonthKey(statement.statementMonth, -1) && bookMonth <= addMonthKey(statement.statementMonth, 1)
+      if (statement.statementType === 'bank_account')
+        return decisions.some((decision) => decision.statementId === statement.id)
+          || (nearby && effectsOf(tx, (id) => byId.get(id)).some((effect) => effect.accountId === statement.paymentMethodId))
+      if (statement.statementType === 'debit_card')
+        return decisions.some((decision) => decision.statementId === statement.id)
+          || (nearby && debitRelevant(tx, statement.paymentMethodId, statement.accountId ?? ''))
+      return decisions.some((decision) => decision.statementId === statement.id)
+    }).map((statement) => {
+      const recon = decisions.find((decision) => decision.statementId === statement.id && (decision.status === 'matched' || decision.status === 'explained'))
+      const valid = !!recon && !pairStillValid(recon, tx)
+      return { key: statement.id, label: `${statement.statementType === 'bank_account' ? '綜合帳單' : statement.statementType === 'debit_card' ? '金融卡帳單' : '信用卡帳單'} ${statement.statementMonth}`,
+        summary: valid ? recon!.status === 'explained' ? '人工確認' : recon!.method === 'auto' ? '自動配對' : recon!.method === 'created' ? '補記並配對' : '人工配對' : '尚未核對',
+        evidence: valid ? recon!.note : '' }
+    })
+    if (details.some((item) => item.label.startsWith('金融卡帳單')) && !details.some((item) => item.label.startsWith('綜合帳單')))
+      details.push({ key: 'bank-unimported', label: '綜合帳單', summary: '尚未匯入', evidence: '' })
+    return details.length ? details : null
+  }, [editId, ref.payments])
   const [showReconEvidence, setShowReconEvidence] = useState(false)
   useEffect(() => setShowReconEvidence(false), [editId])
   const toast = useToast()
@@ -692,10 +712,10 @@ export function EntrySheet({
             </p>
           )}
           {reconDetail && <>
-            <p className="entry-banner"><Icon name="check" />{reconDetail.summary}</p>
-            {reconDetail.evidence && <>
+            {reconDetail.map((detail) => <p className="entry-banner" key={detail.key}>{detail.summary !== '尚未核對' && detail.summary !== '尚未匯入' && <Icon name="check" />}{detail.label} · {detail.summary}</p>)}
+            {reconDetail.some((detail) => detail.evidence) && <>
               <button type="button" className="btn-quiet" onClick={() => setShowReconEvidence(!showReconEvidence)}>{showReconEvidence ? '收起核對依據' : '查看核對依據'}</button>
-              {showReconEvidence && <p className="entry-banner">{reconDetail.evidence}</p>}
+              {showReconEvidence && reconDetail.filter((detail) => detail.evidence).map((detail) => <p className="entry-banner" key={detail.key}>{detail.label}：{detail.evidence}</p>)}
             </>}
           </>}
           {feeRecord && (

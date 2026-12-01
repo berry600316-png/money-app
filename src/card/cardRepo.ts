@@ -4,7 +4,7 @@
 import { db, type MoneyDB } from '../db/db'
 import { addTransaction, MoneyError, validateFundingState, type TxInput } from '../db/repo'
 import type { CardStatement, PaymentMethod, Reconciliation, StatementEntry, Transaction } from '../db/types'
-import { chargedTo, isAsset, isCard } from '../lib/accounts'
+import { chargedTo, effectsOf, isAsset, isCard } from '../lib/accounts'
 import { fromYmd, occurredAtFor, toYmd } from '../lib/dates'
 import { isValidAmount } from '../lib/money'
 import type { PlanRow } from './importPlan'
@@ -324,7 +324,7 @@ export async function commitNotificationImport(
 
 export interface StatementInput {
   paymentMethodId: string
-  statementType?: 'credit_card' | 'debit_card'
+  statementType?: 'credit_card' | 'debit_card' | 'bank_account'
   cardLast4?: string | null
   accountId?: string
   pendingCount?: number
@@ -360,7 +360,8 @@ export async function saveStatement(input: StatementInput, opts: { replaceId?: s
   return d.transaction('rw', [d.cardStatements, d.statementEntries, d.reconciliations, d.importBatches, d.paymentMethods], async () => {
     const pm = await d.paymentMethods.get(input.paymentMethodId)
     const statementType = input.statementType ?? 'credit_card'
-    if (!pm || pm.type !== statementType) throw new MoneyError(statementType === 'debit_card' ? '請選擇金融卡' : '請選擇信用卡')
+    const expectedPaymentType = statementType === 'bank_account' ? 'bank' : statementType
+    if (!pm || pm.type !== expectedPaymentType) throw new MoneyError(statementType === 'bank_account' ? '請選擇銀行帳戶' : statementType === 'debit_card' ? '請選擇金融卡' : '請選擇信用卡')
     if (input.cardLast4 && pm.cardLast4 && input.cardLast4 !== pm.cardLast4) throw new MoneyError('帳單卡號末四碼與所選卡片不符')
     if (statementType === 'debit_card') {
       const account = input.accountId ? await d.paymentMethods.get(input.accountId) : null
@@ -520,16 +521,46 @@ export async function reopenStatementReview(statementId: string, grant: ReopenGr
 const snapshotOf = (t: Transaction) => ({ type: t.type, amount: t.amount, date: txDate(t), paymentMethodId: chargedTo(t), merchant: t.merchant,
   sourceAccountId: t.sourceAccountId, cardId: t.cardId, toAccountId: t.toAccountId })
 
-async function assertFree(entryId: string, txId: string, d: MoneyDB, ignoreReconId?: string) {
+const isAccountStatement = (statement: CardStatement) => statement.statementType === 'bank_account'
+const sameReviewGroup = (a: CardStatement, b: CardStatement) => isAccountStatement(a) && isAccountStatement(b)
+  ? a.paymentMethodId === b.paymentMethodId : !isAccountStatement(a) && !isAccountStatement(b)
+
+async function sameGroupDecisions(statement: CardStatement, decisions: Reconciliation[], d: MoneyDB) {
+  const statements = await d.cardStatements.bulkGet(decisions.map((r) => r.statementId))
+  return decisions.filter((_, i) => statements[i] && sameReviewGroup(statements[i]!, statement))
+}
+
+async function relevantBook(tx: Transaction, statement: CardStatement, d: MoneyDB) {
+  if (statement.statementType === 'debit_card') return debitRelevant(tx, statement.paymentMethodId, statement.accountId ?? '')
+  if (statement.statementType === 'bank_account') {
+    const methods = await d.paymentMethods.toArray()
+    const byId = new Map(methods.map((method) => [method.id, method]))
+    return effectsOf(tx, (id) => byId.get(id)).some((effect) => effect.accountId === statement.paymentMethodId)
+  }
+  return (tx.type === 'expense' && chargedTo(tx) === statement.paymentMethodId)
+    || (tx.type === 'income' && tx.paymentMethodId === statement.paymentMethodId)
+}
+
+async function assertFree(statementId: string, entryId: string, txId: string, d: MoneyDB, ignoreReconId?: string) {
   const onEntry = (await d.reconciliations.where('entryId').equals(entryId).toArray()).filter((r) => r.status === 'matched' && r.id !== ignoreReconId)
   if (onEntry.length) throw new MoneyError('這筆帳單明細已經有配對')
   const onTx = (await d.reconciliations.where('transactionId').equals(txId).toArray()).filter((r) => r.status === 'matched' && r.entryId && r.id !== ignoreReconId)
-  if (onTx.length) throw new MoneyError('這筆記帳已經和其他帳單明細配對')
+  if (onTx.length) {
+    const current = await d.cardStatements.get(statementId)
+    if (!current) throw new MoneyError('找不到這份帳單')
+    const others = await d.cardStatements.bulkGet(onTx.map((r) => r.statementId))
+    if (others.some((other) => other && sameReviewGroup(other, current)))
+      throw new MoneyError('這筆記帳已經和其他帳單明細配對')
+  }
 }
 
 async function pair(statementId: string, entryId: string, tx: Transaction, method: Reconciliation['method'], note: string, d: MoneyDB, now: Date) {
   // A pair replaces any "deferred / explained" note on either side.
-  for (const r of await d.reconciliations.where('transactionId').equals(tx.id).toArray()) if (r.status !== 'matched') await d.reconciliations.delete(r.id)
+  const current = await d.cardStatements.get(statementId)
+  for (const r of await d.reconciliations.where('transactionId').equals(tx.id).toArray()) if (r.status !== 'matched') {
+    const other = await d.cardStatements.get(r.statementId)
+    if (current && other && sameReviewGroup(current, other)) await d.reconciliations.delete(r.id)
+  }
   for (const r of await d.reconciliations.where('entryId').equals(entryId).toArray()) if (r.status !== 'matched') await d.reconciliations.delete(r.id)
   await d.reconciliations.add({ id: newId(), statementId, entryId, transactionId: tx.id, status: 'matched', method, snapshot: snapshotOf(tx), note, createdAt: now.toISOString() })
 }
@@ -552,7 +583,7 @@ export async function saveAutoPairs(statementId: string, pairs: readonly { entry
       const entry = await d.statementEntries.get(p.entryId)
       if (!tx || !entry || entry.statementId !== statementId) continue
       try {
-        await assertFree(p.entryId, p.transactionId, d)
+        await assertFree(statementId, p.entryId, p.transactionId, d)
       } catch {
         continue
       }
@@ -585,7 +616,11 @@ async function manualPairEvidence(entry: StatementEntry, tx: Transaction, st: Ca
   if (tx.type !== expectedType) differences.push(`收支類型不同（帳單 ${typeName[expectedType]}，記帳 ${typeName[tx.type]}）`)
   const expectedMethod = st.statementType === 'debit_card' && entry.kind !== 'purchase' ? st.accountId ?? st.paymentMethodId : st.paymentMethodId
   const actualMethod = chargedTo(tx)
-  if (actualMethod !== expectedMethod) {
+  const methods = st.statementType === 'bank_account' ? await d.paymentMethods.toArray() : []
+  const byId = new Map(methods.map((method) => [method.id, method]))
+  const sameBankFlow = st.statementType === 'bank_account'
+    && effectsOf(tx, (id) => byId.get(id)).some((effect) => effect.accountId === st.paymentMethodId)
+  if (actualMethod !== expectedMethod && !sameBankFlow) {
     const [expected, actual] = await Promise.all([d.paymentMethods.get(expectedMethod), d.paymentMethods.get(actualMethod)])
     differences.push(`付款方式不同（帳單 ${expected?.name ?? expectedMethod}，記帳 ${actual?.name ?? actualMethod}）`)
   }
@@ -608,7 +643,7 @@ async function manualPairEvidence(entry: StatementEntry, tx: Transaction, st: Ca
 export async function matchManually(statementId: string, entryId: string, transactionId: string, note = '', d: MoneyDB = db, now = new Date()): Promise<void> {
   await d.transaction('rw', [d.reconciliations, d.transactions, d.statementEntries, d.cardStatements, d.paymentMethods], async () => {
     const { tx, entry, st } = await loadPair(statementId, entryId, transactionId, d, false)
-    await assertFree(entryId, transactionId, d)
+    await assertFree(statementId, entryId, transactionId, d)
     const evidence = await manualPairEvidence(entry, tx, st, d)
     await pair(statementId, entryId, tx, 'manual', note ? `${evidence}；${note}` : evidence, d, now)
   })
@@ -621,7 +656,7 @@ export async function reconfirmPair(reconId: string, d: MoneyDB = db, now = new 
     if (!old || old.status !== 'matched' || !old.entryId || !old.transactionId) throw new MoneyError('找不到這筆核對紀錄')
     const { tx, entry, st } = await loadPair(old.statementId, old.entryId, old.transactionId, d, false)
     await d.reconciliations.delete(reconId)
-    await assertFree(old.entryId, tx.id, d)
+    await assertFree(old.statementId, old.entryId, tx.id, d)
     await pair(old.statementId, old.entryId, tx, 'manual', `${await manualPairEvidence(entry, tx, st, d)}；記帳修改後重新確認`, d, now)
   })
 }
@@ -634,7 +669,7 @@ export async function applyStatementAmount(statementId: string, entryId: string,
   await d.transaction('rw', [d.reconciliations, d.transactions, d.statementEntries, d.cardStatements, d.paymentMethods], async () => {
     const { tx, entry } = await loadPair(statementId, entryId, transactionId, d)
     if (!isValidAmount(entry.amount)) throw new MoneyError('帳單金額不能用於記帳')
-    await assertFree(entryId, transactionId, d)
+    await assertFree(statementId, entryId, transactionId, d)
     const next = { ...tx, amount: entry.amount, updatedAt: now.toISOString() }
     await d.transactions.put(next)
     await validateFundingState(d)
@@ -651,7 +686,7 @@ export async function recordFromEntryInput(statementId: string, entryId: string,
     if ((await d.reconciliations.where('entryId').equals(entryId).toArray()).some((r) => r.status === 'matched'))
       throw new MoneyError('這筆帳單明細已經有配對')
     const tx = await addTransaction(input, d, now)
-    await assertFree(entryId, tx.id, d)
+    await assertFree(statementId, entryId, tx.id, d)
     await pair(statementId, entryId, tx, 'created', await manualPairEvidence(entry, tx, statement, d), d, now)
     return tx
   })
@@ -690,7 +725,7 @@ export async function recordFromEntry(statementId: string, entryId: string, cate
     }
     await d.transactions.add(tx)
     await validateFundingState(d)
-    await assertFree(entryId, tx.id, d)
+    await assertFree(statementId, entryId, tx.id, d)
     await pair(statementId, entryId, tx, 'created', '由帳單補記', d, now)
     return tx
   })
@@ -712,7 +747,7 @@ export async function recordTransferFromEntry(statementId: string, entryId: stri
       source: STATEMENT_SOURCE, externalId: entry.id, createdAt: stamp, updatedAt: stamp }
     await d.transactions.add(tx)
     await validateFundingState(d)
-    await assertFree(entryId, tx.id, d)
+    await assertFree(statementId, entryId, tx.id, d)
     await pair(statementId, entryId, tx, 'created', '由銀行流水補記互轉', d, now)
     return tx
   })
@@ -720,8 +755,11 @@ export async function recordTransferFromEntry(statementId: string, entryId: stri
 
 /** §8.2: keep an unmatched record for the next statement. */
 export async function deferToNext(statementId: string, transactionId: string, d: MoneyDB = db, now = new Date()): Promise<void> {
-  await d.transaction('rw', d.reconciliations, async () => {
-    for (const r of await d.reconciliations.where('transactionId').equals(transactionId).toArray()) if (r.status !== 'matched') await d.reconciliations.delete(r.id)
+  await d.transaction('rw', [d.reconciliations, d.cardStatements], async () => {
+    const statement = await d.cardStatements.get(statementId)
+    if (!statement) throw new MoneyError('找不到這份帳單')
+    const old = await sameGroupDecisions(statement, await d.reconciliations.where('transactionId').equals(transactionId).toArray(), d)
+    for (const r of old) if (r.status !== 'matched') await d.reconciliations.delete(r.id)
     await d.reconciliations.add({ id: newId(), statementId, entryId: null, transactionId, status: 'deferred', method: 'manual', snapshot: null, note: '等待下期帳單', createdAt: now.toISOString() })
   })
 }
@@ -739,7 +777,7 @@ export async function explain(statementId: string, side: { entryId: string } | {
     if ('entryId' in side && (await d.statementEntries.get(side.entryId))?.statementId !== statementId) throw new MoneyError('找不到這筆帳單明細')
     const old = 'entryId' in side
       ? await d.reconciliations.where('entryId').equals(side.entryId).toArray()
-      : await d.reconciliations.where('transactionId').equals(side.transactionId).toArray()
+      : await sameGroupDecisions(statement, await d.reconciliations.where('transactionId').equals(side.transactionId).toArray(), d)
     if (old.some((r) => r.status === 'matched')) throw new MoneyError('這筆已經配對，請先取消配對')
     await d.reconciliations.bulkDelete(old.map((r) => r.id))
     await d.reconciliations.add({
@@ -776,14 +814,11 @@ export async function updateEntryExplanationReason(reconId: string, reasonId: st
 
 /** The user confirms a book record without finding it on this statement. */
 export async function confirmBookOnly(statementId: string, transactionId: string, d: MoneyDB = db, now = new Date()): Promise<void> {
-  await d.transaction('rw', [d.cardStatements, d.transactions, d.reconciliations], async () => {
+  await d.transaction('rw', [d.cardStatements, d.transactions, d.reconciliations, d.paymentMethods], async () => {
     const [statement, tx] = await Promise.all([d.cardStatements.get(statementId), d.transactions.get(transactionId)])
     if (!statement || !tx || txDate(tx).slice(0, 7) !== statement.statementMonth
-      || (statement.statementType === 'debit_card'
-        ? !debitRelevant(tx, statement.paymentMethodId, statement.accountId ?? '')
-        : !((tx.type === 'expense' && chargedTo(tx) === statement.paymentMethodId)
-          || (tx.type === 'income' && tx.paymentMethodId === statement.paymentMethodId)))) throw new MoneyError('這筆記帳不屬於本月帳單')
-    const existing = await d.reconciliations.where('transactionId').equals(transactionId).toArray()
+      || !(await relevantBook(tx, statement, d))) throw new MoneyError('這筆記帳不屬於本月帳單')
+    const existing = await sameGroupDecisions(statement, await d.reconciliations.where('transactionId').equals(transactionId).toArray(), d)
     if (existing.some((r) => r.status === 'matched')) throw new MoneyError('這筆記帳已與帳單配對')
     if (existing.some((r) => r.status === 'explained' && r.statementId !== statementId)) throw new MoneyError('這筆記帳已在另一份帳單確認')
     await d.reconciliations.bulkDelete(existing.filter((r) => r.statementId === statementId).map((r) => r.id))
@@ -793,17 +828,14 @@ export async function confirmBookOnly(statementId: string, transactionId: string
 
 /** An edited manually confirmed record needs an explicit new decision before its mark returns. */
 export async function reconfirmExplanation(reconId: string, d: MoneyDB = db, now = new Date()): Promise<void> {
-  await d.transaction('rw', [d.reconciliations, d.transactions, d.cardStatements], async () => {
+  await d.transaction('rw', [d.reconciliations, d.transactions, d.cardStatements, d.paymentMethods], async () => {
     const decision = await d.reconciliations.get(reconId)
     if (!decision || decision.status !== 'explained' || !decision.transactionId || decision.entryId) throw new MoneyError('找不到人工確認紀錄')
     const tx = await d.transactions.get(decision.transactionId)
     if (!tx) throw new MoneyError('這筆記帳已被刪除')
     const statement = await d.cardStatements.get(decision.statementId)
     if (!statement || txDate(tx).slice(0, 7) !== statement.statementMonth
-      || (statement.statementType === 'debit_card'
-        ? !debitRelevant(tx, statement.paymentMethodId, statement.accountId ?? '')
-        : !((tx.type === 'expense' && chargedTo(tx) === statement.paymentMethodId)
-          || (tx.type === 'income' && tx.paymentMethodId === statement.paymentMethodId)))) throw new MoneyError('這筆記帳已不屬於原帳單，請取消確認')
+      || !(await relevantBook(tx, statement, d))) throw new MoneyError('這筆記帳已不屬於原帳單，請取消確認')
     await d.reconciliations.put({ ...decision, snapshot: snapshotOf(tx), createdAt: now.toISOString() })
   })
 }

@@ -418,7 +418,7 @@ export function parseBackup(text: string): BackupFile {
     }
   }
 
-  const card = raw.schemaVersion >= 3 ? parseCardData(raw, new Set(transactions.map((t) => t.id)), new Set(paymentMethods.map((p) => p.id))) : emptyCard()
+  const card = raw.schemaVersion >= 3 ? parseCardData(raw, new Set(transactions.map((t) => t.id)), new Map(paymentMethods.map((p) => [p.id, p]))) : emptyCard()
   const plans = raw.schemaVersion >= 4 ? parsePlanData(raw, catById, payIds) : { monthlyPlans: [], planTemplates: [], plannedExpenses: [] }
   const adjustments = raw.schemaVersion >= 5 ? parseAdjustments(raw, payIds) : []
 
@@ -541,7 +541,8 @@ const ENTRY_KINDS: EntryKind[] = ['purchase', 'refund', 'fee', 'installment', 'p
 const NOTIF_STATUS: NotificationStatus[] = ['imported', 'duplicate', 'skipped', 'not_spending', 'unparsed']
 
 /** D-94: credit card data. Every link must point at something in the same file. */
-function parseCardData(raw: Record<string, unknown>, txIds: Set<string>, payIds: Set<string>) {
+function parseCardData(raw: Record<string, unknown>, txIds: Set<string>, payById: Map<string, PaymentMethod>) {
+  const payIds = new Set(payById.keys())
   for (const k of ['importedNotifications', 'importBatches', 'cardStatements', 'statementEntries', 'reconciliations']) {
     if (!Array.isArray(raw[k])) fail('備份檔內容不完整')
   }
@@ -606,12 +607,13 @@ function parseCardData(raw: Record<string, unknown>, txIds: Set<string>, payIds:
 
   const cardStatements = (raw.cardStatements as unknown[]).map((s, i): CardStatement => {
     const n = i + 1
-    if (!isObj(s) || !isStr(s.id) || !isStr(s.paymentMethodId) || !payIds.has(s.paymentMethodId)) fail(`第 ${n} 份帳單的信用卡不存在`)
+    if (!isObj(s) || !isStr(s.id) || !isStr(s.paymentMethodId) || !payIds.has(s.paymentMethodId)) fail(`第 ${n} 份帳單的付款來源不存在`)
     if (!isMonthKey(s.statementMonth)) fail(`第 ${n} 份帳單的月份不正確`)
     for (const k of ['periodStart', 'periodEnd', 'dueDate'] as const) if (s[k] !== null && !isYmdStr(s[k])) fail(`第 ${n} 份帳單的日期不正確`)
     if (!isStr(s.bank) || !isStr(s.fileHash) || !s.fileHash || !isStr(s.fileName) || !isStr(s.adapter) || !isStr(s.batchId)) fail(`第 ${n} 份帳單不正確`)
     if (s.parseStatus !== 'needs_review' && s.parseStatus !== 'confirmed' && s.parseStatus !== 'needs_reimport') fail(`第 ${n} 份帳單的解析狀態不正確`)
-    if (s.statementType !== undefined && s.statementType !== 'credit_card' && s.statementType !== 'debit_card') fail(`第 ${n} 份帳單的卡片類型不正確`)
+    if (s.statementType !== undefined && s.statementType !== 'credit_card' && s.statementType !== 'debit_card' && s.statementType !== 'bank_account') fail(`第 ${n} 份帳單的類型不正確`)
+    if (s.statementType === 'bank_account' && payById.get(s.paymentMethodId)?.type !== 'bank') fail(`第 ${n} 份綜合帳單的銀行帳戶不正確`)
     if (s.accountId !== undefined && (!isStr(s.accountId) || !payIds.has(s.accountId))) fail(`第 ${n} 份帳單的銀行帳戶不存在`)
     if (s.statementType === 'debit_card' && !s.accountId) fail(`第 ${n} 份帳單缺少銀行帳戶`)
     if (s.pendingCount !== undefined && (typeof s.pendingCount !== 'number' || !Number.isSafeInteger(s.pendingCount) || s.pendingCount < 0)) fail(`第 ${n} 份帳單的待扣筆數不正確`)

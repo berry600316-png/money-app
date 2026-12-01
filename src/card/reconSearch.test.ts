@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import type { PaymentMethod, StatementEntry, Transaction } from '../db/types'
+import type { CardStatement, PaymentMethod, StatementEntry, Transaction } from '../db/types'
 import { searchReconTransactions } from './reconSearch'
 
 const methods = [
@@ -43,4 +43,14 @@ it('shows only a bank-to-cash transfer for a withdrawal', () => {
   ]
   expect(searchReconTransactions(records, { entry: { ...entry, kind: 'withdrawal' },
     query: '', adjacentMonths: false, paymentMethods: methods }).map((t) => t.id)).toEqual(['提款互轉'])
+})
+
+it('searches this bank account across the statement month and its neighbors, then all months on request', () => {
+  const statement = { id: 'bank-st', paymentMethodId: 'bank', statementType: 'bank_account', statementMonth: '2026-10' } as CardStatement
+  const records = [tx('八月', '2026-08-31', 'expense', 'bank'), tx('九月', '2026-09-01', 'expense', 'bank'),
+    tx('十一月', '2026-11-30', 'income', 'bank'), tx('十二月', '2026-12-01', 'expense', 'bank'),
+    tx('他行', '2026-10-01', 'expense', 'other-card')]
+  const base = { statement, entry, query: '', paymentMethods: methods }
+  expect(searchReconTransactions(records, { ...base, adjacentMonths: false }).map((t) => t.id)).toEqual(['九月', '十一月'])
+  expect(searchReconTransactions(records, { ...base, adjacentMonths: true }).map((t) => t.id)).toEqual(['八月', '九月', '十一月', '十二月'])
 })

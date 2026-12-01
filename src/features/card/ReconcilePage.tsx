@@ -164,7 +164,7 @@ export function ReconcilePage({
         <Icon name="left" />
         {backLabel}
       </button>
-      <h1>{st?.statementType === 'debit_card' ? '金融卡與帳戶核對' : '信用卡核對'}</h1>
+      <h1>{st?.statementType === 'bank_account' ? '綜合對帳單核對' : st?.statementType === 'debit_card' ? '金融卡與帳戶核對' : '信用卡核對'}</h1>
       <button type="button" className="head-action" onClick={onImportStatement}>
         匯入帳單
       </button>
@@ -178,7 +178,7 @@ export function ReconcilePage({
         {head}
         <div className="empty">
           <strong>還沒有銀行帳單</strong>
-          匯入信用卡或金融卡 PDF 帳單後，就能和你的記帳逐筆核對。
+          匯入卡片或銀行綜合 PDF 對帳單後，就能和你的記帳逐筆核對。
           <br />
           <button type="button" className="btn-soft" onClick={onImportStatement}>
             匯入 PDF 帳單
@@ -201,7 +201,7 @@ export function ReconcilePage({
   if (!result || !data) return head
 
   const hasLaterStatement = statements?.some((next) => next.paymentMethodId === st.paymentMethodId
-    && next.accountId === st.accountId && next.statementMonth > st.statementMonth)
+    && next.accountId === st.accountId && next.statementType === st.statementType && next.statementMonth > st.statementMonth)
   if (st.reviewCompleted) return <>
     {head}
     <CompletedReviewCard key={st.id} statement={st} paymentName={ref.payment(st.paymentMethodId).name} completed={st.reviewCompleted} onReopen={() => setReviewConfirmed(false)} />
@@ -215,7 +215,7 @@ export function ReconcilePage({
     </>}
     {statements.length > 1 && <div className="card" style={{ marginTop: 20 }}>
       {statements.filter((x) => x.id !== st.id).map((x) => <button type="button" className="rrow compact" key={x.id} onClick={() => { setChosen(x.id); setReviewConfirmed(false) }}>
-        <span className="row-main"><span className="row-title">{monthKeyLabel(x.statementMonth)}</span><span className="state">{ref.payment(x.paymentMethodId).name}</span></span>
+        <span className="row-main"><span className="row-title">{monthKeyLabel(x.statementMonth)} · {x.statementType === 'bank_account' ? '綜合帳單' : x.statementType === 'debit_card' ? '金融卡帳單' : '信用卡帳單'}</span><span className="state">{ref.payment(x.paymentMethodId).name}</span></span>
         <Icon name="chev" className="chev" />
       </button>)}
     </div>}
@@ -297,7 +297,7 @@ export function ReconcilePage({
       </section>
 
       {/* D-119: paying the bill moves money from the paying account; the purchases were already counted. */}
-      {st.statementType !== 'debit_card' && <button type="button" className="acc-link" onClick={() => onPayCard(card, balances?.get(card.id) ?? 0)}>
+      {st.statementType !== 'debit_card' && st.statementType !== 'bank_account' && <button type="button" className="acc-link" onClick={() => onPayCard(card, balances?.get(card.id) ?? 0)}>
         <span>
           繳這期卡費
           <small>{card.payFromId ? `從 ${ref.payment(card.payFromId).name} 扣，` : ''}不算支出</small>
@@ -339,7 +339,7 @@ export function ReconcilePage({
             {st.periodStart && st.periodEnd ? `${fromYmd(st.periodStart).getMonth() + 1}/${fromYmd(st.periodStart).getDate()} – ${md(st.periodEnd)}` : '未確認'}
           </span>
         </div>
-        {st.statementType !== 'debit_card' && <div className="srow">
+        {st.statementType !== 'debit_card' && st.statementType !== 'bank_account' && <div className="srow">
           <span className="s-main">繳款截止日</span>
           <span className="s-val">{st.dueDate ?? '—'}</span>
         </div>}
@@ -362,7 +362,7 @@ export function ReconcilePage({
               .map((x) => (
                 <button type="button" className="rrow compact" key={x.id} onClick={() => { setChosen(x.id); setReviewConfirmed(false) }}>
                   <span className="row-main">
-                    <span className="row-title">{monthKeyLabel(x.statementMonth)}</span>
+                    <span className="row-title">{monthKeyLabel(x.statementMonth)} · {x.statementType === 'bank_account' ? '綜合帳單' : x.statementType === 'debit_card' ? '金融卡帳單' : '信用卡帳單'}</span>
                     <span className="state">{ref.payment(x.paymentMethodId).name}</span>
                   </span>
                   <Icon name="chev" className="chev" />
@@ -380,6 +380,7 @@ export function ReconcilePage({
         <ReconItemSheet
           item={selected}
           statement={st}
+          statements={statements}
           entries={data.entries}
           transactions={data.transactions}
           recons={data.recons}

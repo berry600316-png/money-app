@@ -24,6 +24,29 @@ const deferred = (statementId: string, transactionId: string): Reconciliation =>
 })
 
 describe('book-led statement review', () => {
+  it('matches one bank flow independently of a debit-card match, with matching direction', () => {
+    const bankStatement: CardStatement = { ...st, id: 'bank-st', statementType: 'bank_account', paymentMethodId: 'bank' }
+    const book = tx('paid', '2026-10-05', 200, 'bank')
+    const bankEntry = { ...entry('e0', '2026-10-31', 200, 'transfer_out'), statementId: bankStatement.id, merchant: '繳費轉出' }
+    const debitRecon: Reconciliation = { id: 'debit-match', statementId: st.id, entryId: 'debit-e', transactionId: book.id,
+      status: 'matched', method: 'manual', snapshot: { amount: 200, date: '2026-10-05', paymentMethodId: 'bank' }, note: '', createdAt: '' }
+    const result = reconcileLedger({ statement: bankStatement, statements: [st, bankStatement], entries: [bankEntry],
+      transactions: [book], recons: [debitRecon], paymentMethods: methods })
+    expect(result.autoPairs).toEqual([{ entryId: bankEntry.id, transactionId: book.id }])
+    expect(result.progress).toEqual({ bookDone: 1, bookTotal: 1, statementDone: 1, statementTotal: 1 })
+    const reversed = reconcileLedger({ statement: bankStatement, statements: [st, bankStatement],
+      entries: [{ ...bankEntry, amount: -200 }], transactions: [book], recons: [debitRecon], paymentMethods: methods })
+    expect(reversed.autoPairs).toEqual([])
+  })
+
+  it('leaves repeated bank amounts for manual review on both sides', () => {
+    const bankStatement: CardStatement = { ...st, id: 'bank-st', statementType: 'bank_account', paymentMethodId: 'bank' }
+    const bankEntry = { ...entry('e0', '2026-10-02', 100), statementId: bankStatement.id }
+    const runBank = (es: StatementEntry[], ts: Transaction[]) => reconcileLedger({ statement: bankStatement,
+      statements: [bankStatement], entries: es, transactions: ts, recons: [], paymentMethods: methods })
+    expect(runBank([bankEntry, { ...bankEntry, id: 'e1' }], [tx('one', '2026-10-02', 100, 'bank')]).autoPairs).toEqual([])
+    expect(runBank([bankEntry], [tx('one', '2026-10-02', 100, 'bank'), tx('two', '2026-09-04', 100, 'bank')]).autoPairs).toEqual([])
+  })
   it('keeps a deferred October record outside October completion, then automatically pairs the November posting', () => {
     const october = { ...st, statementMonth: '2026-10', periodStart: '2026-10-01', periodEnd: '2026-10-31' }
     const november = { ...st, id: 'next', statementMonth: '2026-11', periodStart: '2026-11-01', periodEnd: '2026-11-30' }
