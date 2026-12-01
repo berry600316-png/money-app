@@ -38,6 +38,12 @@ function suggestStart(end: string): string {
   return toYmd(d)
 }
 
+function periodLabel(start: string, end: string): string {
+  if (!start || !end) return '未辨識完整期間'
+  const shorterEnd = start.slice(0, 4) === end.slice(0, 4) ? end.slice(5) : end
+  return `${start.replaceAll('-', '/')}～${shorterEnd.replaceAll('-', '/')}`
+}
+
 /** Phase 2: PDF → local parse → review/correct → save (spec §6). */
 export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: () => void; backLabel: string; onSaved: (statementId: string) => void }) {
   const ref = useRefData()
@@ -289,15 +295,26 @@ export function StatementImportPage({ onBack, backLabel, onSaved }: { onBack: ()
               繳款截止日
               <input type="date" value={meta.dueDate} onChange={setM('dueDate')} />
             </label>}
-            <label>
+            {!isBankStatement && <label>
               週期開始{!parsed.periodStart && meta.periodStart ? '（推算）' : ''}
               <input type="date" value={meta.periodStart} onChange={setM('periodStart')} />
-            </label>
-            <label>
+            </label>}
+            {!isBankStatement && <label>
               結帳日（週期結束）
               <input type="date" value={meta.periodEnd} onChange={setM('periodEnd')} />
-            </label>
+            </label>}
           </div>
+          {isBankStatement && <details className="statement-period">
+            <summary>
+              <span>資料期間</span>
+              <strong>{periodLabel(meta.periodStart, meta.periodEnd)}</strong>
+              <span className="hint">調整</span>
+            </summary>
+            <div className="meta-grid">
+              <label>開始日期<input type="date" value={meta.periodStart} onChange={setM('periodStart')} /></label>
+              <label>結束日期<input type="date" value={meta.periodEnd} onChange={setM('periodEnd')} /></label>
+            </div>
+          </details>}
 
           {parsed.warnings.length > 0 && (
             <ul className="warn-list">

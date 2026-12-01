@@ -47,4 +47,17 @@ describe('Taishin comprehensive account statement', () => {
     expect(result.unreadLines).toHaveLength(1)
     expect(parseStatement(['台新銀行 綜合', '對帳單 2026年10月份', ...lines.slice(2)]).statementType).toBe('bank_account')
   })
+
+  it('uses the printed data period instead of guessing from the title month', () => {
+    const source = [lines[0], '資料期間：2026/09/26~2026/10/25', ...lines.slice(1)]
+    const parsed = parseStatement(source)
+    expect(parsed.periodStart).toBe('2026-09-26')
+    expect(parsed.periodEnd).toBe('2026-10-25')
+    expect(parsed.closingDate).toBe('2026-10-25')
+  })
+
+  it('reads a data-period label split across extracted PDF lines', () => {
+    const source = [lines[0], '資 料 期 間：', '2026/10/03 ～ 2026/10/29', ...lines.slice(1)]
+    expect(parseTaishinAccount(source)).toMatchObject({ periodStart: '2026-10-03', periodEnd: '2026-10-29' })
+  })
 })

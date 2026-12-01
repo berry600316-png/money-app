@@ -1,6 +1,6 @@
 /** 台新綜合對帳單：帳戶流水與金融卡消費帳單是兩份獨立證據。 */
 import type { EntryKind } from '../db/types'
-import { toHalfWidth } from './text'
+import { findDates, toHalfWidth } from './text'
 
 export interface AccountEntry {
   accountKey: string
@@ -34,6 +34,9 @@ export function parseTaishinAccount(lines: readonly string[]) {
   const titleMonth = text.match(/綜合\s*對帳單\s*(\d{4})\s*年\s*(\d{1,2})\s*月/)
   const month = titleMonth ? `${titleMonth[1]}-${titleMonth[2].padStart(2, '0')}` : null
   const end = month ? `${month}-${new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()}` : null
+  const printedPeriod = text.match(/資\s*料\s*期\s*間\s*[:：]?\s*((?:\d{3,4}[/.-]\d{1,2}[/.-]\d{1,2})\s*[~～–至到-]\s*(?:\d{3,4}[/.-]\d{1,2}[/.-]\d{1,2}))/)
+  const printedDates = printedPeriod ? findDates(printedPeriod[1]) : []
+  const hasPrintedPeriod = printedDates.length === 2 && printedDates[0] <= printedDates[1]
   const entries: AccountEntry[] = []
   const unreadLines: string[] = []
   let inTable = false
@@ -76,5 +79,6 @@ export function parseTaishinAccount(lines: readonly string[]) {
   if (!entries.length) warnings.push('沒有讀到帳戶流水，請檢查 PDF 是否為文字版')
   if (unreadLines.length) warnings.push(`有 ${unreadLines.length} 行帳戶流水無法辨識，請逐筆校正`)
   warnings.push('請對照原始帳單，確認支出、存入及每個帳戶的明細完整')
-  return { periodStart: month ? `${month}-01` : null, periodEnd: end, entries, unreadLines, warnings }
+  return { periodStart: hasPrintedPeriod ? printedDates[0] : month ? `${month}-01` : null,
+    periodEnd: hasPrintedPeriod ? printedDates[1] : end, entries, unreadLines, warnings }
 }
