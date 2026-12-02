@@ -95,6 +95,47 @@ describe('book-led statement review', () => {
       recons: [], paymentMethods: methods })
     expect(result.autoPairs).toEqual([{ entryId: 'e0', transactionId: 'first' }, { entryId: 'e1', transactionId: 'second' }])
   })
+  it('uses a unique clear merchant before date order for newly imported bank statements', () => {
+    const bankStatement: CardStatement = { ...st, id: 'new-bank', statementType: 'bank_account', paymentMethodId: 'bank', bankAutoMatchVersion: 2 }
+    const lines = [
+      { ...entry('e0', '2026-10-19', 35), statementId: bankStatement.id, merchant: '悠遊付扣款' },
+      { ...entry('e1', '2026-10-20', 35), statementId: bankStatement.id, merchant: '連加*早點 Morni' },
+    ]
+    const books = [
+      { ...tx('morni', '2026-10-14', 35, 'bank'), merchant: 'Morni' },
+      { ...tx('wallet', '2026-10-18', 35, 'bank'), merchant: '早餐' },
+    ]
+    const result = reconcileLedger({ statement: bankStatement, statements: [bankStatement], entries: lines,
+      transactions: books, recons: [], paymentMethods: methods })
+    expect(result.autoPairs).toEqual([
+      { entryId: 'e0', transactionId: 'wallet', basis: 'order' },
+      { entryId: 'e1', transactionId: 'morni', basis: 'merchant' },
+    ])
+  })
+  it('pairs equal bank flows by original statement order and book time, even when one line is missing', () => {
+    const bankStatement: CardStatement = { ...st, id: 'new-bank', statementType: 'bank_account', paymentMethodId: 'bank', bankAutoMatchVersion: 2 }
+    const lines = [
+      { ...entry('e0', '2026-10-09', 100), statementId: bankStatement.id, merchant: '悠遊付扣款' },
+      { ...entry('e1', '2026-10-11', 100), statementId: bankStatement.id, merchant: '悠遊付扣款' },
+      { ...entry('e2', '2026-10-17', 100), statementId: bankStatement.id, merchant: '悠遊付扣款' },
+    ]
+    const books = [tx('first', '2026-10-01', 100, 'bank'), tx('second', '2026-10-03', 100, 'bank')]
+    const result = reconcileLedger({ statement: bankStatement, statements: [bankStatement], entries: lines,
+      transactions: books, recons: [], paymentMethods: methods })
+    expect(result.autoPairs).toEqual([
+      { entryId: 'e0', transactionId: 'first', basis: 'order' },
+      { entryId: 'e1', transactionId: 'second', basis: 'order' },
+    ])
+    expect(result.items.find((item) => 'entry' in item && item.entry.id === 'e2')?.kind).toBe('bank_only')
+  })
+  it('leaves bank-before-book and equal-time book candidates for manual review', () => {
+    const bankStatement: CardStatement = { ...st, id: 'new-bank', statementType: 'bank_account', paymentMethodId: 'bank', bankAutoMatchVersion: 2 }
+    const line = { ...entry('e0', '2026-10-09', 100), statementId: bankStatement.id }
+    const runNew = (es: StatementEntry[], ts: Transaction[]) => reconcileLedger({ statement: bankStatement,
+      statements: [bankStatement], entries: es, transactions: ts, recons: [], paymentMethods: methods })
+    expect(runNew([line], [tx('later', '2026-10-14', 100, 'bank')]).autoPairs).toEqual([])
+    expect(runNew([line], [tx('a', '2026-10-01', 100, 'bank'), tx('b', '2026-10-01', 100, 'bank')]).autoPairs).toEqual([])
+  })
   it('keeps a deferred October record outside October completion, then automatically pairs the November posting', () => {
     const october = { ...st, statementMonth: '2026-10', periodStart: '2026-10-01', periodEnd: '2026-10-31' }
     const november = { ...st, id: 'next', statementMonth: '2026-11', periodStart: '2026-11-01', periodEnd: '2026-11-30' }

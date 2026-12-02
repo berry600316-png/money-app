@@ -613,6 +613,7 @@ function parseCardData(raw: Record<string, unknown>, txIds: Set<string>, payById
     if (!isStr(s.bank) || !isStr(s.fileHash) || !s.fileHash || !isStr(s.fileName) || !isStr(s.adapter) || !isStr(s.batchId)) fail(`第 ${n} 份帳單不正確`)
     if (s.parseStatus !== 'needs_review' && s.parseStatus !== 'confirmed' && s.parseStatus !== 'needs_reimport') fail(`第 ${n} 份帳單的解析狀態不正確`)
     if (s.statementType !== undefined && s.statementType !== 'credit_card' && s.statementType !== 'debit_card' && s.statementType !== 'bank_account') fail(`第 ${n} 份帳單的類型不正確`)
+    if (s.bankAutoMatchVersion !== undefined && (s.statementType !== 'bank_account' || s.bankAutoMatchVersion !== 2)) fail(`第 ${n} 份帳單的配對規則不正確`)
     if (s.statementType === 'bank_account' && payById.get(s.paymentMethodId)?.type !== 'bank') fail(`第 ${n} 份綜合帳單的銀行帳戶不正確`)
     if (s.accountId !== undefined && (!isStr(s.accountId) || !payIds.has(s.accountId))) fail(`第 ${n} 份帳單的銀行帳戶不存在`)
     if (s.statementType === 'debit_card' && !s.accountId) fail(`第 ${n} 份帳單缺少銀行帳戶`)
@@ -625,6 +626,7 @@ function parseCardData(raw: Record<string, unknown>, txIds: Set<string>, payById
       id: s.id,
       paymentMethodId: s.paymentMethodId,
       ...(s.statementType ? { statementType: s.statementType } : {}),
+      ...(s.bankAutoMatchVersion === 2 ? { bankAutoMatchVersion: 2 as const } : {}),
       ...(s.accountId ? { accountId: s.accountId } : {}),
       ...(s.pendingCount !== undefined ? { pendingCount: s.pendingCount as number } : {}),
       bank: s.bank,

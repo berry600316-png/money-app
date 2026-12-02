@@ -4,7 +4,7 @@ import { confirmBookOnly, deferToNext, explainEntryWithReason, matchManually, re
 import { LAST_RECON_REASON_KEY, readReconReasons, RECON_REASONS_KEY } from '../../card/reconReasons'
 import { txDate, type Item } from '../../card/reconcile'
 import { dayDiff } from '../../card/text'
-import { searchReconTransactions } from '../../card/reconSearch'
+import { compareReconTransactionsByDate, searchReconTransactions } from '../../card/reconSearch'
 import { MoneyError } from '../../db/repo'
 import { useSetting } from '../../db/hooks'
 import type { CardStatement, Reconciliation, StatementEntry, Transaction, TxType } from '../../db/types'
@@ -53,6 +53,7 @@ export function ReconItemSheet({
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
   const [adjacentMonths, setAdjacentMonths] = useState(false)
+  const [includeOtherSources, setIncludeOtherSources] = useState(false)
   const [visibleCount, setVisibleCount] = useState(40)
   const [showEvidence, setShowEvidence] = useState(false)
   const [entryDraft, setEntryDraft] = useState<Pick<StatementEntry, 'merchant' | 'amount' | 'txDate' | 'postDate' | 'kind'> | null>(null)
@@ -67,6 +68,7 @@ export function ReconItemSheet({
       setBusy(false)
       setSearch('')
       setAdjacentMonths(false)
+      setIncludeOtherSources(false)
       setVisibleCount(40)
       setShowEvidence(false)
       if ('entry' in item) {
@@ -117,7 +119,7 @@ export function ReconItemSheet({
 
   const candidatesForEntry = (e: StatementEntry) =>
     searchReconTransactions(transactions, { entry: e, query: search,
-      adjacentMonths, paymentMethods: ref.payments, excludedIds: pairedTx, statement })
+      adjacentMonths, includeOtherSources, paymentMethods: ref.payments, excludedIds: pairedTx, statement })
   const candidatesForTx = (t: Transaction) =>
     entries
       .filter((e) => !pairedEntry.has(e.id))
@@ -203,6 +205,9 @@ export function ReconItemSheet({
         <input type="search" value={search} placeholder="搜尋商家、金額或日期" aria-label="搜尋既有紀錄" onChange={(e) => { setSearch(e.target.value); setVisibleCount(40) }} />
         {month && <button type="button" className="btn-quiet" onClick={() => { setAdjacentMonths(!adjacentMonths); setVisibleCount(40) }}>
           {statement.statementType === 'bank_account' ? adjacentMonths ? '只看帳單月份前後一個月' : '搜尋其他月份' : adjacentMonths ? '只看交易月份' : '搜尋前後各一個月'}
+        </button>}
+        {statement.statementType === 'bank_account' && <button type="button" className="btn-quiet" onClick={() => { setIncludeOtherSources(!includeOtherSources); setVisibleCount(40) }}>
+          {includeOtherSources ? `只看${ref.payment(statement.paymentMethodId).name}` : '搜尋其他付款來源'}
         </button>}
         {list.length ? <div className="cand">{list.slice(0, visibleCount).map((t) => txRow(t, () => void pairWith(entry, t)))}</div> : <p className="sheet-msg">沒有找到符合條件的記帳。</p>}
         {list.length > visibleCount && <button type="button" className="btn-secondary" onClick={() => setVisibleCount(visibleCount + 40)}>顯示更多（還有 {list.length - visibleCount} 筆）</button>}
@@ -316,7 +321,12 @@ export function ReconItemSheet({
             <p className="sheet-msg">{it.candidates.length === 1
               ? '找到一筆可能的記帳，請確認是否對應這條帳單明細。'
               : `有 ${it.candidates.length} 筆記帳都可能是這筆，請選正確的那一筆。`}</p>
-            <div className="cand">{it.candidates.filter((t) => !pairedTx.has(t.id)).map((t) => txRow(t, () => void pairWith(it.entry, t)))}</div>
+            <div className="cand">{it.candidates.filter((t) => !pairedTx.has(t.id))
+              .sort((a, b) => statement.statementType === 'bank_account' ? compareReconTransactionsByDate(a, b) : 0)
+              .map((t) => txRow(t, () => void pairWith(it.entry, t)))}</div>
+            {statement.statementType === 'bank_account' && <button type="button" className="btn-secondary" onClick={() => setView('find-tx')}>
+              尋找其他既有紀錄
+            </button>}
             <button type="button" className="btn-quiet" onClick={() => record(it.entry)}>
               都不是，補記一筆新的
             </button>

@@ -237,6 +237,22 @@ describe('reconciliation decisions (Phase 3)', () => {
     expect(r2.autoPairs).toEqual([])
     expect(r2.items.find((i) => i.kind === 'matched' && i.tx.id === netflix.id)).toBeTruthy()
   })
+  it('marks newly imported bank statements and saves the automatic matching basis for review', async () => {
+    const bank = await addPaymentMethod({ name: '台新帳戶', type: 'bank' }, d)
+    const sample = statementInput()
+    const st = await saveStatement({ ...sample, paymentMethodId: bank.id, statementType: 'bank_account', fileHash: 'bank-hash',
+      entries: [{ ...sample.entries[0], txDate: '2026-10-20', postDate: null, amount: 35, merchant: '連加*早點 Morni' }] }, {}, d, now)
+    expect(st.bankAutoMatchVersion).toBe(2)
+    expect(parseBackup(JSON.stringify(buildBackup(await readAllData(d), now))).cardStatements[0].bankAutoMatchVersion).toBe(2)
+    const book = await addTransaction({ type: 'expense', categoryId: 'food', paymentMethodId: bank.id,
+      amount: 35, merchant: 'Morni', date: '2026-10-14', note: '' }, d, now)
+    const entries = await d.statementEntries.where('statementId').equals(st.id).toArray()
+    const result = reconcileLedger({ statement: st, statements: [st], entries, transactions: [book], recons: [],
+      paymentMethods: await d.paymentMethods.toArray() })
+    expect(result.autoPairs).toEqual([{ entryId: entries[0].id, transactionId: book.id, basis: 'merchant' }])
+    expect(await saveAutoPairs(st.id, result.autoPairs, d, now)).toBe(1)
+    expect((await d.reconciliations.where('entryId').equals(entries[0].id).first())?.note).toContain('依商家名稱自動配對')
+  })
   it('can change an explained statement reason without clearing its check or changing old reason options', async () => {
     const st = await saveStatement({ ...statementInput(), confirmed: true }, {}, d, now)
     const entry = (await d.statementEntries.where('statementId').equals(st.id).toArray())[0]

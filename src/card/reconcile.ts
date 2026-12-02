@@ -53,7 +53,7 @@ export interface ReconcileInput {
 export interface ReconcileResult {
   items: Item[]
   /** New reliable pairs found this run; the caller saves them as method 'auto'. */
-  autoPairs: { entryId: string; transactionId: string }[]
+  autoPairs: { entryId: string; transactionId: string; basis?: 'merchant' | 'order' }[]
   /** Card payments listed on the statement: shown as statement info, not reconciled. */
   payments: StatementEntry[]
   /** Billing cycle known → "record only" can be judged (D-91). */

@@ -53,6 +53,52 @@ const bankMonthRange = (date: string, month: string) => {
   return date >= ymd(start) && date <= ymd(end)
 }
 
+type BankChoice = { entry: StatementEntry; options: Transaction[] }
+
+/** New bank imports: settle unambiguous names first, then align the remaining flows in date order. */
+function orderedBankPairs(choices: readonly BankChoice[], month: string): ReconcileResult['autoPairs'] {
+  const groups = new Map<string, { entries: StatementEntry[]; books: Map<string, Transaction> }>()
+  for (const { entry, options } of choices) {
+    const key = String(entry.amount)
+    const group = groups.get(key) ?? { entries: [], books: new Map<string, Transaction>() }
+    group.entries.push(entry)
+    for (const tx of options) if (txDate(tx).slice(0, 7) === month) group.books.set(tx.id, tx)
+    groups.set(key, group)
+  }
+  const pairs: ReconcileResult['autoPairs'] = []
+  for (const group of groups.values()) {
+    const entries = group.entries.sort((a, b) => a.order - b.order)
+    const books = [...group.books.values()].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id))
+    const proposals = entries.map((entry) => {
+      const date = entryDate(entry)
+      const named = date ? books.filter((tx) => txDate(tx) <= date && clearlySameMerchant(entry.merchant, tx.merchant)) : []
+      return named.length === 1 ? { entry, tx: named[0] } : null
+    }).filter((proposal): proposal is { entry: StatementEntry; tx: Transaction } => proposal !== null)
+    const claims = new Map<string, number>()
+    for (const { tx } of proposals) claims.set(tx.id, (claims.get(tx.id) ?? 0) + 1)
+    const usedEntries = new Set<string>()
+    const usedBooks = new Set<string>()
+    for (const { entry, tx } of proposals) if (claims.get(tx.id) === 1) {
+      pairs.push({ entryId: entry.id, transactionId: tx.id, basis: 'merchant' })
+      usedEntries.add(entry.id)
+      usedBooks.add(tx.id)
+    }
+    const remainingEntries = entries.filter((entry) => !usedEntries.has(entry.id))
+    const remainingBooks = books.filter((tx) => !usedBooks.has(tx.id))
+    for (let i = 0; i < Math.min(remainingEntries.length, remainingBooks.length); i++) {
+      const entry = remainingEntries[i]
+      const tx = remainingBooks[i]
+      // If book timestamps tie, their order cannot be inferred from the ledger.
+      if (remainingBooks.some((other, j) => j !== i && other.occurredAt === tx.occurredAt)) break
+      const date = entryDate(entry)
+      if (!date || txDate(tx) > date) break
+      pairs.push({ entryId: entry.id, transactionId: tx.id, basis: 'order' })
+    }
+  }
+  const position = new Map(choices.map(({ entry }, i) => [entry.id, i]))
+  return pairs.sort((a, b) => (position.get(a.entryId) ?? 0) - (position.get(b.entryId) ?? 0))
+}
+
 export function reconcileLedger(input: ReconcileInput & { paymentMethods: readonly PaymentMethod[]; statements: readonly CardStatement[] }): LedgerResult {
   const { statement: st, transactions, entries, recons } = input
   const mine = recons.filter((r) => r.statementId === st.id)
@@ -101,6 +147,7 @@ export function reconcileLedger(input: ReconcileInput & { paymentMethods: readon
       return closeDate(entry, tx, carried) && autoCandidateForEntry(entry, tx, byId)
     })
     if (st.statementType === 'bank_account') {
+      if (st.bankAutoMatchVersion === 2) return { entry, options, preferred: [], contenders: [] }
       const dated = options.filter((tx) => txDate(tx).slice(0, 7) === st.statementMonth)
       const date = entryDate(entry)
       let preferred: Transaction[] = []
@@ -120,6 +167,15 @@ export function reconcileLedger(input: ReconcileInput & { paymentMethods: readon
     claimed.set(option.id, (claimed.get(option.id) ?? 0) + 1)
   const autoPairs: ReconcileResult['autoPairs'] = []
   const taken = new Set<string>()
+  if (st.statementType === 'bank_account' && st.bankAutoMatchVersion === 2) {
+    for (const pair of orderedBankPairs(choices, st.statementMonth)) {
+      autoPairs.push(pair)
+      taken.add(pair.transactionId)
+      const choice = choices.find(({ entry }) => entry.id === pair.entryId)!
+      const tx = available.find((candidate) => candidate.id === pair.transactionId)!
+      items.push({ kind: 'matched', entry: choice.entry, tx, recon: null, auto: true })
+    }
+  }
   for (const { entry, preferred } of choices) if (preferred.length === 1 && claimed.get(preferred[0].id) === 1) {
     const tx = preferred[0]
     autoPairs.push({ entryId: entry.id, transactionId: tx.id })

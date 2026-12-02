@@ -54,3 +54,16 @@ it('searches this bank account across the statement month and its neighbors, the
   expect(searchReconTransactions(records, { ...base, adjacentMonths: false }).map((t) => t.id)).toEqual(['九月', '十一月'])
   expect(searchReconTransactions(records, { ...base, adjacentMonths: true }).map((t) => t.id)).toEqual(['八月', '九月', '十一月', '十二月'])
 })
+
+it('orders bank choices oldest first and expands other payment sources only on request', () => {
+  const statement = { id: 'bank-st', paymentMethodId: 'bank', statementType: 'bank_account', statementMonth: '2026-10' } as CardStatement
+  const records = [tx('latest', '2026-10-20', 'expense', 'bank', 500),
+    tx('other', '2026-10-14', 'expense', 'other-card', 500),
+    tx('cash', '2026-10-15', 'expense', 'cash', 500),
+    tx('income', '2026-10-16', 'income', 'other-card', 500),
+    tx('oldest', '2026-10-01', 'expense', 'bank', 100)]
+  const base = { statement, entry, query: '', adjacentMonths: false, paymentMethods: methods }
+  expect(searchReconTransactions(records, base).map((t) => t.id)).toEqual(['oldest', 'latest'])
+  expect(searchReconTransactions(records, { ...base, includeOtherSources: true }).map((t) => t.id))
+    .toEqual(['oldest', 'other', 'cash', 'income', 'latest'])
+})

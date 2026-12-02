@@ -377,6 +377,7 @@ export async function saveStatement(input: StatementInput, opts: { replaceId?: s
       id: newId(),
       paymentMethodId: input.paymentMethodId,
       statementType,
+      ...(statementType === 'bank_account' ? { bankAutoMatchVersion: 2 as const } : {}),
       ...(statementType === 'debit_card' ? { accountId: input.accountId, pendingCount: input.pendingCount ?? 0 } : {}),
       bank: input.bank.trim().slice(0, 20),
       statementMonth: input.statementMonth,
@@ -587,7 +588,10 @@ export async function saveAutoPairs(statementId: string, pairs: readonly { entry
       } catch {
         continue
       }
-      await pair(statementId, p.entryId, tx, 'auto', await manualPairEvidence(entry, tx, st, d), d, now)
+      const evidence = await manualPairEvidence(entry, tx, st, d)
+      const basis = fresh.autoPairs.find((candidate) => candidate.entryId === p.entryId && candidate.transactionId === p.transactionId)?.basis
+      const note = basis ? `${basis === 'merchant' ? '依商家名稱' : '依日期順序'}自動配對；${evidence}` : evidence
+      await pair(statementId, p.entryId, tx, 'auto', note, d, now)
       saved++
     }
     return saved
