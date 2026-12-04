@@ -245,6 +245,7 @@ export function LineChatImportPage({ onBack, backLabel }: { onBack: () => void; 
 
   const rowFields = (r: LineReviewRow) => {
     const suggestions = focusedMerchant === r.capture.captureId ? lineChatMerchantSuggestions(r.merchant, merchantHistory) : []
+    const selectedSource = ref.payments.find((p) => p.id === (r.source?.cardId ?? r.source?.sourceAccountId))?.name
     return (
     <div className="line-chat-fields">
         <div className="line-chat-merchant"><label>商家<input value={r.merchant} maxLength={40} autoComplete="off" onFocus={() => setFocusedMerchant(r.capture.captureId)} onBlur={() => setFocusedMerchant(null)} onChange={(e) => changeMerchant(r, e.target.value)} /></label>
@@ -260,10 +261,13 @@ export function LineChatImportPage({ onBack, backLabel }: { onBack: () => void; 
         <label>分類<select value={r.categoryId} onChange={(e) => changeCategory(r, e.target.value)}>
           {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select></label>
-        <label className="line-chat-wide">付款來源<select value={sourceKey(r.source)} onChange={(e) => selectSource(r, e.target.value)}>
-          <option value="">請選擇</option>
-          {sources.map((p) => <option key={p.id} value={p.type === 'credit_card' || p.type === 'debit_card' ? `card:${p.id}` : `account:${p.id}`}>{p.name}</option>)}
-        </select></label>
+        <details className="line-chat-wide line-chat-source" open={!r.source}>
+          <summary><span>付款方式</span><strong>{r.channel ?? 'LINE Pay'}</strong><small>{r.source ? `扣款來源：${selectedSource ?? '已設定'} · 修改` : '請選擇扣款來源'}</small></summary>
+          <label>扣款來源<select value={sourceKey(r.source)} onChange={(e) => selectSource(r, e.target.value)}>
+            <option value="">請選擇</option>
+            {sources.map((p) => <option key={p.id} value={p.type === 'credit_card' || p.type === 'debit_card' ? `card:${p.id}` : `account:${p.id}`}>{p.name}</option>)}
+          </select></label>
+        </details>
     </div>
     )
   }
@@ -279,7 +283,7 @@ export function LineChatImportPage({ onBack, backLabel }: { onBack: () => void; 
         <strong>{isValidAmount(r.amount) ? `NT$ ${r.amount.toLocaleString('en-US')}` : '金額待補'}</strong>
       </div>
       {section === 'problem' && <p className="line-chat-row-name">{r.merchant || '商家待補'}</p>}
-      <p className="line-chat-row-meta">{localInput(r.occurredAt).replace('T', ' ')}</p>
+      <p className="line-chat-row-meta">{localInput(r.occurredAt).replace('T', ' ')}{r.channel ? ` · ${r.channel}` : ''}</p>
       {issue === 'unparsed' ? <p className="line-chat-reason">系統還無法辨識這筆付款；請對照原始訊息補齊欄位，或選不匯入。</p> : issue && r.reason && <p className="line-chat-reason">{r.reason}</p>}
       {section === 'skipped' && <p className="line-chat-skipped-note">下次不再出現・送出前可勾回</p>}
       {section === 'problem' ? <>
