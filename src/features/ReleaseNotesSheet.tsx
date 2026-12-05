@@ -3,12 +3,12 @@ import { Overlay } from '../ui/overlay'
 
 // Keep this copy about what people can do. Update it together with the app version before each release.
 const release = {
-  version: '1.9.15',
-  previousVersion: '1.9.14',
+  version: '1.9.16',
+  previousVersion: '1.9.15',
   changes: [
     {
-      title: 'LINE Pay 對話匯入更順手',
-      detail: '匯入預覽會直接顯示 LINE Pay，並沿用你設定的扣款來源。需要時點開就能修改單筆來源。',
+      title: '現金餐飲的晚餐時間更貼近習慣',
+      detail: '新增餐飲支出並用現金付款時，晚餐時間會預設為 17:00；你仍可手動調整。',
     },
   ],
 } as const

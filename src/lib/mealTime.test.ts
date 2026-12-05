@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { closestMealTime, initialMealTimeState, transitionMealTime } from './mealTime'
 
 describe('cash food expense time', () => {
-  it('selects the nearest of 08:00, 12:00 and 18:00, including future slots and earlier ties', () => {
-    expect(['07:00', '10:00', '11:30', '15:00', '16:30', '19:00'].map(closestMealTime))
-      .toEqual(['08:00', '08:00', '12:00', '12:00', '18:00', '18:00'])
+  it('selects the nearest of 08:00, 12:00 and 17:00, including future slots and earlier ties', () => {
+    expect(['07:00', '10:00', '11:30', '14:30', '14:31', '16:30', '19:00'].map(closestMealTime))
+      .toEqual(['08:00', '08:00', '12:00', '12:00', '17:00', '17:00', '17:00'])
   })
 
   it('restores the clock captured when eligibility began, then recalculates on re-entry', () => {
@@ -13,7 +13,7 @@ describe('cash food expense time', () => {
     const left = transitionMealTime(entered.time, entered.state, false, '12:20', true)
     expect(left.time).toBe('12:10')
     const returned = transitionMealTime(left.time, left.state, true, '16:30', true)
-    expect(returned.time).toBe('18:00')
+    expect(returned.time).toBe('17:00')
     expect(returned.state.everEligible).toBe(true)
   })
 

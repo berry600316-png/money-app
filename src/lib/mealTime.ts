@@ -1,5 +1,5 @@
 /** The three approximate times used only when starting a cash-paid food expense. */
-const MEAL_TIMES = ['08:00', '12:00', '18:00'] as const
+const MEAL_TIMES = ['08:00', '12:00', '17:00'] as const
 
 const minutes = (hm: string) => Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5))
 
